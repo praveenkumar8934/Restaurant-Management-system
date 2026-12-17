@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { io, Socket } from "socket.io-client";
+import { createAuthClient } from "@neon/auth";
 import {
   BellRing,
   ChefHat,
@@ -315,9 +316,20 @@ export default function ManagerPortalPage() {
 
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               localStorage.removeItem("naveen_staff_token");
               localStorage.removeItem("naveen_staff_user");
+              try {
+                const st = await apiFetch<{ neonAuthBaseUrl?: string | null }>(
+                  "/api/auth/setup-status"
+                );
+                const authUrl = st.neonAuthBaseUrl || process.env.NEXT_PUBLIC_NEON_AUTH_URL;
+                if (authUrl) {
+                  await createAuthClient(authUrl).signOut();
+                }
+              } catch {
+                // Ignore if Neon Auth not active
+              }
               router.push("/manager/login");
             }}
             className="rounded-xl bg-stone-800 p-2 text-stone-300 hover:bg-red-900/60"

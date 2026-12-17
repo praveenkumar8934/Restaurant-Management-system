@@ -6,6 +6,7 @@ import { createApp } from "../src/app.js";
 import { prisma } from "../src/db.js";
 import { CashfreeAdapter } from "../src/services/payment/CashfreeAdapter.js";
 import { generateTableQrToken } from "../src/services/qr.js";
+import { setNeonTokenVerifierForTests } from "../src/services/neonAuth.js";
 
 const app = createApp();
 
@@ -129,6 +130,7 @@ describe("QR-Based Smart Restaurant Ordering System — PRD Acceptance & Edge-Ca
   });
 
   after(async () => {
+    setNeonTokenVerifierForTests(null);
     if (restaurantId) {
       await prisma.restaurant.delete({ where: { id: restaurantId } });
     }
@@ -441,5 +443,77 @@ describe("QR-Based Smart Restaurant Ordering System — PRD Acceptance & Edge-Ca
       .get("/api/manager/bootstrap")
       .set("Authorization", `Bearer ${kitchenToken}`);
     assert.equal(afterDeact.status, 401);
+  });
+
+  it("Google Auth: Manager login, unverified rejection, pending signup approval & activation", async () => {
+    const mgrUser = await prisma.user.findFirstOrThrow({
+      where: { restaurantId, role: "MANAGER" },
+    });
+
+    // 1. Unverified Google email rejected
+    setNeonTokenVerifierForTests(async () => ({
+      sub: "g_unverified",
+      email: mgrUser.email,
+      emailVerified: false,
+      name: "Test Manager",
+    }));
+    const unverifiedRes = await request(app)
+      .post("/api/auth/google")
+      .send({ neonToken: "dummy_jwt_token_1234", mode: "login" });
+    assert.equal(unverifiedRes.status, 403);
+
+    // 2. Existing active manager logs in via Google
+    setNeonTokenVerifierForTests(async () => ({
+      sub: "g_mgr",
+      email: mgrUser.email,
+      emailVerified: true,
+      name: "Test Manager",
+    }));
+    const loginRes = await request(app)
+      .post("/api/auth/google")
+      .send({ neonToken: "dummy_jwt_token_1234", mode: "login" });
+    assert.equal(loginRes.status, 200);
+    assert.ok(loginRes.body.token);
+    assert.equal(loginRes.body.user.role, "MANAGER");
+
+    // 3. Unknown Google email blocked on login, allowed as pending on signup
+    const newGoogleEmail = `newmgr-${Date.now()}@gmail.com`;
+    setNeonTokenVerifierForTests(async () => ({
+      sub: "g_new",
+      email: newGoogleEmail,
+      emailVerified: true,
+      name: "New Google Manager",
+    }));
+
+    const unknownLogin = await request(app)
+      .post("/api/auth/google")
+      .send({ neonToken: "dummy_jwt_token_1234", mode: "login" });
+    assert.equal(unknownLogin.status, 403);
+
+    const signupRes = await request(app)
+      .post("/api/auth/google")
+      .send({ neonToken: "dummy_jwt_token_1234", mode: "signup" });
+    assert.equal(signupRes.status, 202);
+    assert.equal(signupRes.body.pendingApproval, true);
+
+    // Pending manager cannot log in until activated
+    const beforeApproval = await request(app)
+      .post("/api/auth/google")
+      .send({ neonToken: "dummy_jwt_token_1234", mode: "login" });
+    assert.equal(beforeApproval.status, 403);
+
+    // Manager/Owner activates pending user -> Google login now succeeds
+    const pendingUser = await prisma.user.findUniqueOrThrow({ where: { email: newGoogleEmail } });
+    await request(app)
+      .patch(`/api/manager/staff/${pendingUser.id}`)
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({ isActive: true });
+
+    const afterApproval = await request(app)
+      .post("/api/auth/google")
+      .send({ neonToken: "dummy_jwt_token_1234", mode: "login" });
+    assert.equal(afterApproval.status, 200);
+    assert.ok(afterApproval.body.token);
+    assert.equal(afterApproval.body.user.role, "MANAGER");
   });
 });

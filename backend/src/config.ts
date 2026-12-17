@@ -17,6 +17,8 @@ export const config = {
   cashfreeAppId: process.env.CASHFREE_APP_ID || "",
   cashfreeSecretKey: process.env.CASHFREE_SECRET_KEY || "",
   cashfreeWebhookSecret: process.env.CASHFREE_WEBHOOK_SECRET || "naveen-sandbox-webhook-secret",
+  neonAuthBaseUrl: process.env.NEON_AUTH_BASE_URL || "",
+  neonAuthJwksUrl: process.env.NEON_AUTH_JWKS_URL || "",
 };
 
 const DEV_SECRETS = new Set([
