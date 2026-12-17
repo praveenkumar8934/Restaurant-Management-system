@@ -1,0 +1,61 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-naveen}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-naveen_pg_password_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-naveen_restaurant}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-naveen} -d ${POSTGRES_DB:-naveen_restaurant}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "4000:4000"
+    environment:
+      PORT: 4000
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-naveen}:${POSTGRES_PASSWORD:-naveen_pg_password_change_me}@postgres:5432/${POSTGRES_DB:-naveen_restaurant}?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env before starting production}
+      TABLE_TOKEN_SECRET: ${TABLE_TOKEN_SECRET:?Set TABLE_TOKEN_SECRET in .env before starting production}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      API_BASE_URL: ${API_BASE_URL:-http://localhost:4000}
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-cashfree}
+      CASHFREE_ENV: ${CASHFREE_ENV:-sandbox}
+      CASHFREE_APP_ID: ${CASHFREE_APP_ID:-}
+      CASHFREE_SECRET_KEY: ${CASHFREE_SECRET_KEY:-}
+      CASHFREE_WEBHOOK_SECRET: ${CASHFREE_WEBHOOK_SECRET:-}
+    volumes:
+      - uploads_data:/app/uploads
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+        NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL:-http://localhost:4000}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+
+volumes:
+  pg_data:
+  uploads_data:

@@ -1,0 +1,17 @@
+{
+  "name": "Smart Restaurant — QR Dining",
+  "short_name": "Smart Dining",
+  "description": "Scan table QR to browse menu, order to kitchen, call waiter, and pay seamlessly.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF7F2",
+  "theme_color": "#C2410C",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "naveen-smart-restaurant",
+  "version": "1.0.0",
+  "private": true,
+  "description": "QR-Based Smart Restaurant Ordering System (Customer Web App, Manager Portal, Kitchen Display, Cashfree Payment Adapter)",
+  "scripts": {
+    "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install",
+    "dev": "concurrently -n API,WEB -c cyan,amber \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "db:push": "npm --prefix backend run db:push",
+    "test": "npm --prefix backend test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "dependencies": {
+    "@neon/config": "^1.16.0",
+    "@neon/env": "^2.1.27"
+  }
+}

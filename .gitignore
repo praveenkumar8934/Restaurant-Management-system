@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+backend/node_modules/
+frontend/node_modules/
+
+# Environment & local secrets
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+.neon
+
+# Build outputs
+dist/
+backend/dist/
+frontend/.next/
+frontend/out/
+
+# Local SQLite database & uploaded media
+backend/prisma/*.db
+backend/prisma/*.db-journal
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
