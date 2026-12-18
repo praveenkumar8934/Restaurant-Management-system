@@ -36,6 +36,7 @@ export interface TableInfo {
 export interface MenuCategory {
   id: string;
   name: string;
+  nameHi?: string;
   description: string;
   sortOrder: number;
   activeTimeSlot: string;
@@ -61,8 +62,11 @@ export interface MenuItem {
   id: string;
   categoryId: string;
   name: string;
+  nameHi?: string;
   description: string;
+  descriptionHi?: string;
   price: number;
+  prepMinutes?: number;
   imageUrl: string;
   isVeg: boolean;
   spiceLevel: "NONE" | "MILD" | "MEDIUM" | "SPICY" | "EXTRA_SPICY";
@@ -100,6 +104,7 @@ export interface Order {
   placedByStaffId: string | null;
   subtotal: number;
   taxAmount: number;
+  estimatedPrepMinutes?: number;
   createdAt: string;
   acceptedAt: string | null;
   readyAt: string | null;
@@ -145,6 +150,19 @@ export interface Feedback {
   createdAt: string;
 }
 
+export interface MemberOffer {
+  code: string;
+  badge: string;
+  title: string;
+  titleHi: string;
+  description: string;
+  descriptionHi: string;
+  minSubtotal: number;
+  discountType: "FLAT" | "PERCENT";
+  discountValue: number;
+  maxDiscount?: number;
+}
+
 export interface TableSession {
   id: string;
   tableId: string;
@@ -157,6 +175,15 @@ export interface TableSession {
   serviceCharge: number;
   discountAmount: number;
   discountReason: string;
+  appliedOfferCode?: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerWhatsapp?: string;
+  customerLoggedInAt?: string | null;
+  whatsappDispatchStatus?: string;
+  whatsappBillUrl?: string;
+  whatsappBillMessage?: string;
+  whatsappBillSentAt?: string | null;
   tipAmount: number;
   total: number;
   orders: Order[];

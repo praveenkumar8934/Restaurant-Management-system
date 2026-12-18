@@ -22,6 +22,7 @@ import {
   emitOrderUpdated,
   emitServiceRequest,
   emitSessionUpdated,
+  emitStaffUpdated,
   emitTableUpdated,
 } from "../socket.js";
 
@@ -186,6 +187,7 @@ router.post(
 const updateOrderStatusSchema = z.object({
   status: z.enum(["RECEIVED", "ACCEPTED", "PREPARING", "READY", "SERVED", "CANCELLED"]),
   cancelReason: z.string().max(300).optional().default(""),
+  estimatedPrepMinutes: z.number().int().min(1).max(180).optional(),
 });
 
 router.patch(
@@ -193,7 +195,9 @@ router.patch(
   requireRoles("OWNER", "MANAGER", "WAITER", "KITCHEN"),
   validateBody(updateOrderStatusSchema),
   async (req, res) => {
-    const { status, cancelReason } = req.body as z.infer<typeof updateOrderStatusSchema>;
+    const { status, cancelReason, estimatedPrepMinutes } = req.body as z.infer<
+      typeof updateOrderStatusSchema
+    >;
     const order = await prisma.order.findFirst({
       where: { id: req.params.orderId, restaurantId: req.user!.restaurantId },
     });
@@ -207,6 +211,7 @@ router.patch(
       data: {
         status,
         cancelReason: status === "CANCELLED" ? cancelReason : order.cancelReason,
+        estimatedPrepMinutes: estimatedPrepMinutes ?? order.estimatedPrepMinutes,
         acceptedAt: status === "ACCEPTED" && !order.acceptedAt ? now : order.acceptedAt,
         readyAt: status === "READY" && !order.readyAt ? now : order.readyAt,
         servedAt: status === "SERVED" && !order.servedAt ? now : order.servedAt,
@@ -334,6 +339,13 @@ router.post(
     });
 
     const roundNumber = (await prisma.order.count({ where: { sessionId: session.id } })) + 1;
+    const maxItemPrep = Math.max(
+      10,
+      ...body.items.map((reqItem) => itemMap.get(reqItem.itemId)?.prepMinutes || 15)
+    );
+    const batchBuffer = Math.min(8, Math.max(0, body.items.length - 2) * 2);
+    const estimatedPrepMinutes = Math.min(90, Math.max(5, maxItemPrep + batchBuffer));
+
     const order = await prisma.order.create({
       data: {
         restaurantId,
@@ -346,6 +358,7 @@ router.post(
         placedByStaffId: req.user!.userId,
         subtotal: Math.round((subtotal + Number.EPSILON) * 100) / 100,
         taxAmount: Math.round((taxAmount + Number.EPSILON) * 100) / 100,
+        estimatedPrepMinutes,
         items: { create: orderItemsData },
       },
       include: { items: true, table: true },
@@ -440,7 +453,7 @@ router.post(
 
     await prisma.tableSession.update({
       where: { id: session.id },
-      data: { discountAmount, discountReason },
+      data: { discountAmount, discountReason, appliedOfferCode: "" },
     });
     await recalculateSessionTotals(session.id);
 
@@ -518,9 +531,18 @@ router.post(
       });
     }
 
-    const updatedSession = await prisma.tableSession.update({
+    await prisma.tableSession.update({
       where: { id: session.id },
       data: { status: "PAID", endedAt: now },
+    });
+
+    const { dispatchWhatsAppBill } = await import("../services/whatsapp.js");
+    await dispatchWhatsAppBill(session.id).catch((err) => {
+      console.warn("[WhatsApp Dispatch] cash paid error:", err);
+    });
+
+    const updatedSession = await prisma.tableSession.findUnique({
+      where: { id: session.id },
       include: { table: true, orders: { include: { items: true } }, payments: true },
     });
 
@@ -737,6 +759,7 @@ router.get("/tables/:tableId/qr.png", requireRoles("OWNER", "MANAGER"), async (r
  */
 const categorySchema = z.object({
   name: z.string().min(1).max(60),
+  nameHi: z.string().max(80).optional().default(""),
   description: z.string().max(200).optional().default(""),
   sortOrder: z.number().int().optional().default(0),
   activeTimeSlot: z.enum(["ALL", "BREAKFAST", "LUNCH", "DINNER"]).optional().default("ALL"),
@@ -762,8 +785,11 @@ router.post(
 const menuItemSchema = z.object({
   categoryId: z.string().min(1),
   name: z.string().min(1).max(100),
+  nameHi: z.string().max(120).optional().default(""),
   description: z.string().max(400).optional().default(""),
+  descriptionHi: z.string().max(400).optional().default(""),
   price: z.number().min(1).max(100000),
+  prepMinutes: z.number().int().min(1).max(180).optional().default(15),
   imageUrl: z.string().max(500).optional().default(""),
   isVeg: z.boolean().default(true),
   spiceLevel: z.enum(["NONE", "MILD", "MEDIUM", "SPICY", "EXTRA_SPICY"]).default("MEDIUM"),
@@ -811,8 +837,11 @@ router.post(
         restaurantId: req.user!.restaurantId,
         categoryId: body.categoryId,
         name: body.name,
+        nameHi: body.nameHi,
         description: body.description,
+        descriptionHi: body.descriptionHi,
         price: body.price,
+        prepMinutes: body.prepMinutes,
         imageUrl: body.imageUrl,
         isVeg: body.isVeg,
         spiceLevel: body.spiceLevel,
@@ -880,8 +909,11 @@ router.patch(
       data: {
         categoryId: body.categoryId ?? existing.categoryId,
         name: body.name ?? existing.name,
+        nameHi: body.nameHi ?? existing.nameHi,
         description: body.description ?? existing.description,
+        descriptionHi: body.descriptionHi ?? existing.descriptionHi,
         price: body.price ?? existing.price,
+        prepMinutes: body.prepMinutes ?? existing.prepMinutes,
         imageUrl: body.imageUrl ?? existing.imageUrl,
         isVeg: body.isVeg ?? existing.isVeg,
         spiceLevel: body.spiceLevel ?? existing.spiceLevel,
@@ -1122,7 +1154,7 @@ router.get("/staff", requireRoles("OWNER", "MANAGER"), async (req, res) => {
       isActive: true,
       createdAt: true,
     },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ isActive: "asc" }, { createdAt: "desc" }],
   });
   return res.json({ staff: users });
 });
@@ -1176,6 +1208,7 @@ router.post(
       entityId: user.id,
       details: { email: user.email, role: user.role },
     });
+    emitStaffUpdated(req.user!.restaurantId, { type: "STAFF_CREATED", userId: user.id });
     return res.status(201).json({ user });
   }
 );
@@ -1235,7 +1268,46 @@ router.patch(
       details: body,
     });
 
+    emitStaffUpdated(req.user!.restaurantId, { type: "STAFF_UPDATED", userId: updated.id });
     return res.json({ user: updated });
+  }
+);
+
+router.delete(
+  "/staff/:userId",
+  requireRoles("OWNER", "MANAGER"),
+  async (req, res) => {
+    const target = await prisma.user.findFirst({
+      where: { id: req.params.userId, restaurantId: req.user!.restaurantId },
+    });
+    if (!target) {
+      return res.status(404).json({ error: "Staff user not found" });
+    }
+    if (target.id === req.user!.userId) {
+      return res.status(400).json({ error: "You cannot remove your own account." });
+    }
+    if (target.role === "OWNER" && req.user!.role !== "OWNER") {
+      return res.status(403).json({ error: "Only an Owner can remove an Owner account." });
+    }
+
+    await prisma.user.delete({ where: { id: target.id } });
+
+    await logActivity({
+      restaurantId: req.user!.restaurantId,
+      userId: req.user!.userId,
+      userName: req.user!.name,
+      action: target.isActive ? "STAFF_REMOVED" : "STAFF_REQUEST_REJECTED",
+      entityType: "User",
+      entityId: target.id,
+      details: { email: target.email, role: target.role, name: target.name },
+    });
+
+    emitStaffUpdated(req.user!.restaurantId, {
+      type: target.isActive ? "STAFF_REMOVED" : "SIGNUP_REJECTED",
+      userId: target.id,
+    });
+
+    return res.json({ ok: true, deletedId: target.id });
   }
 );
 

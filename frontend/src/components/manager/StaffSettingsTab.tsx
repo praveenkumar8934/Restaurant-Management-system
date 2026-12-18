@@ -18,10 +18,12 @@ export function StaffSettingsTab({
   token,
   restaurant,
   onReload,
+  hideStaffSection = false,
 }: {
   token: string;
   restaurant: RestaurantInfo;
   onReload: () => Promise<void>;
+  hideStaffSection?: boolean;
 }) {
   const [staff, setStaff] = useState<StaffRow[]>([]);
   const [form, setForm] = useState({
@@ -56,8 +58,9 @@ export function StaffSettingsTab({
   }, [token]);
 
   useEffect(() => {
+    if (hideStaffSection) return;
     loadStaff().catch(() => {});
-  }, [loadStaff]);
+  }, [loadStaff, hideStaffSection]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,7 +120,7 @@ export function StaffSettingsTab({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+    <div className={hideStaffSection ? "grid grid-cols-1" : "grid grid-cols-1 gap-6 lg:grid-cols-2"}>
       {/* Restaurant Settings */}
       <form
         onSubmit={handleSaveSettings}
@@ -257,6 +260,7 @@ export function StaffSettingsTab({
       </form>
 
       {/* Staff & Roles */}
+      {!hideStaffSection && (
       <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-4">
         <h3 className="text-base font-extrabold text-stone-900">Staff &amp; Role-Based Access</h3>
 
@@ -349,6 +353,7 @@ export function StaffSettingsTab({
           ))}
         </div>
       </div>
+      )}
     </div>
   );
 }

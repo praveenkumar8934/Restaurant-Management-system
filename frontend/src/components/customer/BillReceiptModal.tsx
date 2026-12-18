@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   X,
   CreditCard,
@@ -11,6 +11,9 @@ import {
   Printer,
   AlertTriangle,
   RefreshCw,
+  MessageCircle,
+  Copy,
+  Gift,
 } from "lucide-react";
 import { RestaurantInfo, TableSession } from "@/lib/types";
 import { buildGoogleReviewUrl, formatINR, formatTime } from "@/lib/format";
@@ -25,6 +28,8 @@ interface BillReceiptModalProps {
   onPayCash: (tipAmount: number) => Promise<void>;
   onSubmitFeedback: (rating: number, comment: string, googleReviewClicked: boolean) => Promise<void>;
   onStartNewSession: () => Promise<void>;
+  onOpenLogin?: () => void;
+  onResendWhatsapp?: () => Promise<void>;
 }
 
 export function BillReceiptModal({
@@ -37,6 +42,8 @@ export function BillReceiptModal({
   onPayCash,
   onSubmitFeedback,
   onStartNewSession,
+  onOpenLogin,
+  onResendWhatsapp,
 }: BillReceiptModalProps) {
   const [tipMode, setTipMode] = useState<"none" | "5" | "10" | "custom">("none");
   const [customTip, setCustomTip] = useState("");
@@ -45,10 +52,24 @@ export function BillReceiptModal({
   const [comment, setComment] = useState<string>(session.feedbacks?.[0]?.comment || "");
   const [feedbackSaved, setFeedbackSaved] = useState<boolean>(Boolean(session.feedbacks?.length));
   const [errorMsg, setErrorMsg] = useState("");
-
-  if (!open) return null;
+  const [waCopied, setWaCopied] = useState(false);
 
   const isPaid = session.status === "PAID";
+
+  useEffect(() => {
+    if (!open || !isPaid || !session.whatsappBillUrl) return;
+    if (session.whatsappDispatchStatus === "SENT_API") return;
+    const key = `wa_auto_opened_${session.id}`;
+    try {
+      if (window.localStorage.getItem(key)) return;
+      window.localStorage.setItem(key, "1");
+      window.open(session.whatsappBillUrl, "_blank", "noopener,noreferrer");
+    } catch {
+      // ignore popup / storage restrictions; prominent manual button remains visible
+    }
+  }, [open, isPaid, session.id, session.whatsappBillUrl, session.whatsappDispatchStatus]);
+
+  if (!open) return null;
   const isCashPending = session.status === "PAYMENT_CASH_PENDING";
   const lastFailedPayment = session.payments.find((p) => p.status === "FAILED");
   const paidPayment = session.payments.find((p) => p.status === "PAID");
@@ -131,17 +152,110 @@ export function BillReceiptModal({
 
         {/* Paid Status Banner */}
         {isPaid && (
-          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex items-center gap-3">
-            <CheckCircle2 className="h-8 w-8 text-emerald-600 shrink-0" />
-            <div>
-              <div className="font-bold text-emerald-900">
-                Payment Confirmed ({paidPayment?.paymentChannel || paidPayment?.method || "PAID"})
-              </div>
-              <div className="text-xs text-emerald-700">
-                Thank you for dining at {restaurant.name}! Ref:{" "}
-                {paidPayment?.providerPaymentId || paidPayment?.providerOrderId || "CONFIRMED"}
+          <div className="space-y-3">
+            <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex items-center gap-3">
+              <CheckCircle2 className="h-8 w-8 text-emerald-600 shrink-0" />
+              <div>
+                <div className="font-bold text-emerald-900">
+                  Payment Confirmed ({paidPayment?.paymentChannel || paidPayment?.method || "PAID"})
+                </div>
+                <div className="text-xs text-emerald-700">
+                  Thank you for dining at {restaurant.name}! Ref:{" "}
+                  {paidPayment?.providerPaymentId || paidPayment?.providerOrderId || "CONFIRMED"}
+                </div>
               </div>
             </div>
+
+            {session.customerWhatsapp ? (
+              <div className="rounded-2xl border border-emerald-300 bg-gradient-to-br from-emerald-50 via-green-50 to-white p-4 space-y-3 no-print">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#25D366] text-white shadow-xs">
+                      <MessageCircle className="h-5 w-5" />
+                    </span>
+                    <div>
+                      <div className="text-sm font-extrabold text-emerald-950">
+                        {session.whatsappDispatchStatus === "SENT_API"
+                          ? "Bill Sent Directly to WhatsApp"
+                          : "WhatsApp Bill Dispatched"}
+                      </div>
+                      <div className="text-xs text-emerald-800">
+                        Recipient: <strong>{session.customerWhatsapp}</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white uppercase">
+                    {session.whatsappDispatchStatus === "SENT_API" ? "Delivered" : "Ready"}
+                  </span>
+                </div>
+
+                {session.whatsappBillMessage && (
+                  <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-xl border border-emerald-200 bg-white/90 p-3 font-sans text-[11px] leading-relaxed text-stone-700">
+                    {session.whatsappBillMessage}
+                  </pre>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  {session.whatsappBillUrl && (
+                    <a
+                      href={session.whatsappBillUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1FAF54] px-4 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#199446] transition"
+                    >
+                      <MessageCircle className="h-4 w-4" />
+                      <span>Open Bill in WhatsApp</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                  {session.whatsappBillMessage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(session.whatsappBillMessage || "").then(() => {
+                          setWaCopied(true);
+                          setTimeout(() => setWaCopied(false), 2000);
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>{waCopied ? "Copied ✓" : "Copy"}</span>
+                    </button>
+                  )}
+                  {onResendWhatsapp && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleAction(onResendWhatsapp)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Resend</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              onOpenLogin && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 flex items-center justify-between gap-3 no-print">
+                  <div className="flex items-center gap-2.5 text-xs text-amber-950">
+                    <MessageCircle className="h-5 w-5 text-emerald-600 shrink-0" />
+                    <span>Want this paid GST bill directly on WhatsApp?</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenLogin();
+                    }}
+                    className="shrink-0 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                  >
+                    Add WhatsApp
+                  </button>
+                </div>
+              )
+            )}
           </div>
         )}
 
@@ -284,6 +398,40 @@ export function BillReceiptModal({
                 placeholder="Enter custom tip amount in ₹"
                 className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-orange-600"
               />
+            )}
+          </div>
+        )}
+
+        {/* WhatsApp Delivery Notice before Payment */}
+        {!isPaid && allItems.length > 0 && (
+          <div className="no-print">
+            {session.customerWhatsapp ? (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-emerald-900">
+                <MessageCircle className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>
+                  After payment, your GST bill will be sent directly to WhatsApp:{" "}
+                  <strong>{session.customerWhatsapp}</strong>
+                </span>
+              </div>
+            ) : (
+              onOpenLogin && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-950">
+                  <span className="inline-flex items-center gap-2">
+                    <Gift className="h-4 w-4 text-orange-600 shrink-0" />
+                    Login to unlock offers &amp; get paid bill directly on WhatsApp
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenLogin();
+                    }}
+                    className="shrink-0 rounded-lg bg-orange-700 px-3 py-1.5 font-bold text-white hover:bg-orange-800"
+                  >
+                    Login
+                  </button>
+                </div>
+              )
             )}
           </div>
         )}

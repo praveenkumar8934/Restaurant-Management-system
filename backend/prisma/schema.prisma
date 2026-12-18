@@ -78,10 +78,19 @@ model TableSession {
   subtotal       Float            @default(0)
   taxAmount      Float            @default(0)
   serviceCharge  Float            @default(0)
-  discountAmount Float            @default(0)
-  discountReason String           @default("")
-  tipAmount      Float            @default(0)
-  total          Float            @default(0)
+  discountAmount         Float            @default(0)
+  discountReason         String           @default("")
+  appliedOfferCode       String           @default("")
+  customerName           String           @default("")
+  customerPhone          String           @default("")
+  customerWhatsapp       String           @default("")
+  customerLoggedInAt     DateTime?
+  whatsappDispatchStatus String           @default("")
+  whatsappBillUrl        String           @default("")
+  whatsappBillMessage    String           @default("")
+  whatsappBillSentAt     DateTime?
+  tipAmount              Float            @default(0)
+  total                  Float            @default(0)
   orders         Order[]
   serviceRequests ServiceRequest[]
   payments       Payment[]
@@ -93,6 +102,7 @@ model MenuCategory {
   restaurantId   String
   restaurant     Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   name           String
+  nameHi         String     @default("")
   description    String     @default("")
   sortOrder      Int        @default(0)
   activeTimeSlot String     @default("ALL") // ALL, BREAKFAST, LUNCH, DINNER
@@ -108,8 +118,11 @@ model MenuItem {
   categoryId    String
   category      MenuCategory  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   name          String
+  nameHi        String        @default("")
   description   String        @default("")
+  descriptionHi String        @default("")
   price         Float
+  prepMinutes   Int           @default(15)
   imageUrl      String        @default("")
   isVeg         Boolean       @default(true)
   spiceLevel    String        @default("MEDIUM") // NONE, MILD, MEDIUM, SPICY, EXTRA_SPICY
@@ -159,8 +172,9 @@ model Order {
   notes           String       @default("")
   cancelReason    String       @default("")
   placedByStaffId String?
-  subtotal        Float        @default(0)
-  taxAmount       Float        @default(0)
+  subtotal             Float        @default(0)
+  taxAmount            Float        @default(0)
+  estimatedPrepMinutes Int          @default(15)
   createdAt       DateTime     @default(now())
   acceptedAt      DateTime?
   readyAt         DateTime?

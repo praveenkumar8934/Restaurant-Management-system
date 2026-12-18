@@ -19,6 +19,8 @@ export const config = {
   cashfreeWebhookSecret: process.env.CASHFREE_WEBHOOK_SECRET || "naveen-sandbox-webhook-secret",
   neonAuthBaseUrl: process.env.NEON_AUTH_BASE_URL || "",
   neonAuthJwksUrl: process.env.NEON_AUTH_JWKS_URL || "",
+  whatsappCloudToken: process.env.WHATSAPP_CLOUD_TOKEN || "",
+  whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || "",
 };
 
 const DEV_SECRETS = new Set([

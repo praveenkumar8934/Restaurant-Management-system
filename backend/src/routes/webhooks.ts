@@ -3,6 +3,7 @@ import { prisma } from "../db.js";
 import { getPaymentAdapter } from "../services/payment/RazorpayAdapter.js";
 import { emitSessionUpdated, emitTableUpdated } from "../socket.js";
 import { logActivity } from "../services/audit.js";
+import { dispatchWhatsAppBill } from "../services/whatsapp.js";
 
 const router = Router();
 
@@ -41,12 +42,20 @@ export async function processVerifiedPaymentWebhook(params: {
   });
 
   if (params.status === "PAID") {
-    const updatedSession = await prisma.tableSession.update({
+    await prisma.tableSession.update({
       where: { id: payment.sessionId },
       data: {
         status: "PAID",
         endedAt: now,
       },
+    });
+
+    await dispatchWhatsAppBill(payment.sessionId).catch((err) => {
+      console.warn("[WhatsApp Dispatch] webhook error:", err);
+    });
+
+    const updatedSession = await prisma.tableSession.findUnique({
+      where: { id: payment.sessionId },
       include: { table: true, payments: true, orders: { include: { items: true } } },
     });
 

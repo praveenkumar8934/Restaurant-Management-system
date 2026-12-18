@@ -12,14 +12,18 @@ import {
   RotateCcw,
   AlertTriangle,
   Sparkles,
+  Gift,
 } from "lucide-react";
-import { CartEntry, Order, RestaurantInfo, TableSession } from "@/lib/types";
+import { CartEntry, MemberOffer, Order, RestaurantInfo, TableSession } from "@/lib/types";
 import { formatINR, formatTime } from "@/lib/format";
 import { VegMarker } from "./VegMarker";
+
+import { MENU_COPY, MenuLanguage, getLocalizedDish, getOrderEtaInfo } from "@/lib/menuI18n";
 
 interface CartAndOrdersModalProps {
   open: boolean;
   initialTab?: "cart" | "orders";
+  lang?: MenuLanguage;
   onClose: () => void;
   restaurant: RestaurantInfo;
   session: TableSession;
@@ -30,6 +34,8 @@ interface CartAndOrdersModalProps {
   onCancelOrder: (orderId: string) => Promise<void>;
   onReorderRound: (order: Order) => void;
   onOpenBill: () => void;
+  onOpenLogin?: () => void;
+  offers?: MemberOffer[];
   unavailableWarning: Array<{ itemId: string; name: string }>;
 }
 
@@ -38,6 +44,7 @@ const STATUS_STEPS = ["RECEIVED", "ACCEPTED", "PREPARING", "READY", "SERVED"] as
 export function CartAndOrdersModal({
   open,
   initialTab = "cart",
+  lang = "en",
   onClose,
   restaurant,
   session,
@@ -48,6 +55,8 @@ export function CartAndOrdersModal({
   onCancelOrder,
   onReorderRound,
   onOpenBill,
+  onOpenLogin,
+  offers = [],
   unavailableWarning,
 }: CartAndOrdersModalProps) {
   const [tab, setTab] = useState<"cart" | "orders">(initialTab);
@@ -119,7 +128,7 @@ export function CartAndOrdersModal({
                 tab === "cart" ? "bg-white text-stone-900 shadow-xs" : "text-stone-500"
               }`}
             >
-              Cart ({cart.reduce((s, c) => s + c.quantity, 0)})
+              {MENU_COPY[lang].cartTab} ({cart.reduce((s, c) => s + c.quantity, 0)})
             </button>
             <button
               type="button"
@@ -128,7 +137,7 @@ export function CartAndOrdersModal({
                 tab === "orders" ? "bg-white text-stone-900 shadow-xs" : "text-stone-500"
               }`}
             >
-              Table Orders ({session.orders.length})
+              {MENU_COPY[lang].ordersTab} ({session.orders.length})
             </button>
           </div>
           <button
@@ -194,7 +203,7 @@ export function CartAndOrdersModal({
                           <div className="flex items-center gap-2">
                             <VegMarker isVeg={entry.item.isVeg} />
                             <span className="font-bold text-sm text-stone-900">
-                              {entry.item.name}
+                              {getLocalizedDish(entry.item, lang).name}
                             </span>
                           </div>
                           {entry.variant && (
@@ -286,6 +295,53 @@ export function CartAndOrdersModal({
                       <span>{formatINR(estSvc)}</span>
                     </div>
                   )}
+                  {session.customerPhone ? (
+                    (() => {
+                      const activeOffer = offers.find((o) => o.code === session.appliedOfferCode);
+                      const projectedSubtotal = session.subtotal + cartSubtotal;
+                      const estSavings =
+                        activeOffer && projectedSubtotal >= activeOffer.minSubtotal
+                          ? Math.min(
+                              activeOffer.discountType === "FLAT"
+                                ? activeOffer.discountValue
+                                : Math.round(((projectedSubtotal * activeOffer.discountValue) / 100) * 100) / 100,
+                              activeOffer.maxDiscount ?? projectedSubtotal
+                            )
+                          : 0;
+                      return (
+                        <div className="flex items-center justify-between text-emerald-700 font-semibold">
+                          <span className="inline-flex items-center gap-1">
+                            <Gift className="h-3.5 w-3.5" />
+                            {activeOffer ? `Member Offer (${activeOffer.code})` : "VIP Member Active"}
+                          </span>
+                          <span>
+                            {estSavings > 0
+                              ? `Save ~${formatINR(estSavings)}`
+                              : activeOffer
+                              ? `Min ${formatINR(activeOffer.minSubtotal)}`
+                              : "Ready"}
+                          </span>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    onOpenLogin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenLogin();
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-left text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Gift className="h-3.5 w-3.5 text-orange-600" />
+                          Login to unlock ₹50 – 15% OFF &amp; WhatsApp Bill
+                        </span>
+                        <span className="text-orange-700 underline">Login</span>
+                      </button>
+                    )
+                  )}
                   <div className="flex justify-between border-t border-stone-200 pt-2 text-sm font-bold text-stone-900">
                     <span>Estimated Order Total</span>
                     <span>{formatINR(estTotal)}</span>
@@ -348,6 +404,46 @@ export function CartAndOrdersModal({
                       </span>
                     </div>
 
+                    {order.status !== "CANCELLED" && (() => {
+                      const eta = getOrderEtaInfo(order, nowMs);
+                      const copy = MENU_COPY[lang];
+                      return (
+                        <div className="rounded-xl bg-stone-50 border border-stone-200/80 px-3 py-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-stone-700">
+                              {copy.kitchenEtaPrefix}: ~{eta.totalMinutes} {copy.prepMinUnit}
+                            </span>
+                            <span
+                              className={`font-bold tabular-nums ${
+                                eta.isComplete
+                                  ? "text-emerald-700"
+                                  : eta.isOverdue
+                                  ? "text-amber-700"
+                                  : "text-orange-700"
+                              }`}
+                            >
+                              {eta.isComplete
+                                ? copy.readyServed
+                                : eta.isOverdue
+                                ? copy.almostReady
+                                : `${copy.readyIn} ${eta.formattedRemaining}`}
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                eta.isComplete
+                                  ? "bg-emerald-500"
+                                  : eta.isOverdue
+                                  ? "bg-amber-500 animate-pulse"
+                                  : "bg-orange-600"
+                              }`}
+                              style={{ width: `${eta.progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })()}
                     {order.status !== "CANCELLED" && (
                       <div className="grid grid-cols-5 gap-1">
                         {STATUS_STEPS.map((st, idx) => (
@@ -451,7 +547,11 @@ export function CartAndOrdersModal({
               className="flex w-full items-center justify-center gap-2 rounded-2xl bg-orange-700 px-5 py-3.5 text-sm font-bold text-white shadow-sm hover:bg-orange-800 disabled:opacity-60"
             >
               <Sparkles className="h-4 w-4" />
-              <span>{submitting ? "Sending to Kitchen..." : `Place Order to Kitchen • ${formatINR(estTotal)}`}</span>
+              <span>
+                {submitting
+                  ? MENU_COPY[lang].sending
+                  : `${MENU_COPY[lang].placeOrder} • ${formatINR(estTotal)}`}
+              </span>
             </button>
           ) : (
             <div className="flex items-center justify-between gap-3">
@@ -477,7 +577,11 @@ export function CartAndOrdersModal({
                     className="inline-flex items-center gap-1.5 rounded-xl bg-stone-900 px-4 py-2.5 text-xs font-bold text-white"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>{session.status === "PAID" ? "View Receipt" : "View Bill & Pay"}</span>
+                    <span>
+                      {session.status === "PAID"
+                        ? MENU_COPY[lang].viewReceipt
+                        : MENU_COPY[lang].viewBillPay}
+                    </span>
                   </button>
                 )}
               </div>

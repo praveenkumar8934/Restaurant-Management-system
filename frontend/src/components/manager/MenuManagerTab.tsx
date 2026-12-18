@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useState } from "react";
-import { Plus, Pencil, Trash2, Upload, Check, X } from "lucide-react";
+import { Plus, Pencil, Trash2, Upload, Check, X, Clock } from "lucide-react";
 import { API_URL, apiFetch, resolveImageUrl } from "@/lib/api";
 import { formatINR } from "@/lib/format";
+import { COMMON_ALLERGENS, COMMON_DIETARY_TAGS } from "@/lib/menuI18n";
 import { MenuCategory, MenuItem } from "@/lib/types";
 import { VegMarker } from "@/components/customer/VegMarker";
 
@@ -22,8 +23,11 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
   // Item form fields
   const [categoryId, setCategoryId] = useState(categories[0]?.id || "");
   const [name, setName] = useState("");
+  const [nameHi, setNameHi] = useState("");
   const [description, setDescription] = useState("");
+  const [descriptionHi, setDescriptionHi] = useState("");
   const [price, setPrice] = useState("250");
+  const [prepMinutes, setPrepMinutes] = useState("15");
   const [imageUrl, setImageUrl] = useState("");
   const [isVeg, setIsVeg] = useState(true);
   const [spiceLevel, setSpiceLevel] = useState<MenuItem["spiceLevel"]>("MEDIUM");
@@ -37,8 +41,11 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
     setEditing(null);
     setCategoryId(categories[0]?.id || "");
     setName("");
+    setNameHi("");
     setDescription("");
+    setDescriptionHi("");
     setPrice("250");
+    setPrepMinutes("15");
     setImageUrl("");
     setIsVeg(true);
     setSpiceLevel("MEDIUM");
@@ -52,8 +59,11 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
     setEditing(item);
     setCategoryId(item.categoryId);
     setName(item.name);
+    setNameHi(item.nameHi || "");
     setDescription(item.description);
+    setDescriptionHi(item.descriptionHi || "");
     setPrice(String(item.price));
+    setPrepMinutes(String(item.prepMinutes || 15));
     setImageUrl(item.imageUrl);
     setIsVeg(item.isVeg);
     setSpiceLevel(item.spiceLevel);
@@ -61,6 +71,18 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
     setAllergensText(item.allergens.join(", "));
     setError("");
     setModalOpen(true);
+  };
+
+  const toggleCsvToken = (current: string, setVal: (v: string) => void, tokenVal: string) => {
+    const list = current
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const exists = list.some((s) => s.toLowerCase() === tokenVal.toLowerCase());
+    const next = exists
+      ? list.filter((s) => s.toLowerCase() !== tokenVal.toLowerCase())
+      : [...list, tokenVal];
+    setVal(next.join(", "));
   };
 
   const toggleAvailability = async (item: MenuItem) => {
@@ -101,8 +123,11 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
     const payload = {
       categoryId,
       name: name.trim(),
+      nameHi: nameHi.trim(),
       description: description.trim(),
+      descriptionHi: descriptionHi.trim(),
       price: Number(price),
+      prepMinutes: Math.min(180, Math.max(1, Number(prepMinutes) || 15)),
       imageUrl: imageUrl.trim(),
       isVeg,
       spiceLevel,
@@ -226,8 +251,12 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
                           {item.name}
                         </span>
                       </div>
-                      <div className="text-xs font-extrabold text-stone-700 mt-0.5">
-                        {formatINR(item.price)}
+                      <div className="flex items-center gap-2 text-xs font-extrabold text-stone-700 mt-0.5">
+                        <span>{formatINR(item.price)}</span>
+                        <span className="inline-flex items-center gap-0.5 rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-600">
+                          <Clock className="h-2.5 w-2.5" />
+                          ~{item.prepMinutes || 15}m
+                        </span>
                       </div>
                     </div>
 
@@ -301,7 +330,7 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
             )}
 
             <form onSubmit={handleSaveItem} className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-stone-600 mb-1">Category</label>
                   <select
@@ -328,27 +357,72 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
                     className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
                   />
                 </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-600 mb-1">
+                    Prep ETA (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={180}
+                    required
+                    value={prepMinutes}
+                    onChange={(e) => setPrepMinutes(e.target.value)}
+                    className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-stone-600 mb-1">Dish Name</label>
-                <input
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-bold text-stone-600 mb-1">Dish Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-600 mb-1">
+                    Hindi Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={nameHi}
+                    onChange={(e) => setNameHi(e.target.value)}
+                    placeholder="e.g., पनीर टिक्का"
+                    className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-stone-600 mb-1">Description</label>
-                <textarea
-                  rows={2}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-bold text-stone-600 mb-1">Description</label>
+                  <textarea
+                    rows={2}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-600 mb-1">
+                    Hindi Description (Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={descriptionHi}
+                    onChange={(e) => setDescriptionHi(e.target.value)}
+                    placeholder="हिंदी विवरण..."
+                    className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -400,28 +474,71 @@ export function MenuManagerTab({ token, categories, menuItems, onReload }: MenuM
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-bold text-stone-600 mb-1">
-                    Tags (comma separated)
+                    Dietary &amp; Menu Tags
                   </label>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {COMMON_DIETARY_TAGS.map((tag) => {
+                      const active = tagsText
+                        .split(",")
+                        .some((t) => t.trim().toLowerCase() === tag.toLowerCase());
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => toggleCsvToken(tagsText, setTagsText, tag)}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                            active
+                              ? "bg-orange-700 text-white"
+                              : "bg-stone-100 text-stone-600 hover:bg-stone-200"
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <input
                     type="text"
                     value={tagsText}
                     onChange={(e) => setTagsText(e.target.value)}
-                    placeholder="Bestseller, Chef's Special"
+                    placeholder="Bestseller, Chef's Special, Jain..."
                     className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
                   />
                 </div>
+
                 <div>
                   <label className="block text-xs font-bold text-stone-600 mb-1">
-                    Allergens (comma separated)
+                    Allergens (Quick Select or Custom)
                   </label>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {COMMON_ALLERGENS.map((al) => {
+                      const active = allergensText
+                        .split(",")
+                        .some((t) => t.trim().toLowerCase() === al.toLowerCase());
+                      return (
+                        <button
+                          key={al}
+                          type="button"
+                          onClick={() => toggleCsvToken(allergensText, setAllergensText, al)}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                            active
+                              ? "bg-amber-700 text-white"
+                              : "bg-stone-100 text-stone-600 hover:bg-stone-200"
+                          }`}
+                        >
+                          {al}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <input
                     type="text"
                     value={allergensText}
                     onChange={(e) => setAllergensText(e.target.value)}
-                    placeholder="Dairy, Nuts"
+                    placeholder="Dairy, Nuts, Gluten..."
                     className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm"
                   />
                 </div>

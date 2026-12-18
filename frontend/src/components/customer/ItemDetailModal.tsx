@@ -1,14 +1,22 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { X, Plus, Minus, AlertCircle } from "lucide-react";
+import { X, Plus, Minus, AlertCircle, Clock } from "lucide-react";
 import { MenuAddOn, MenuItem, MenuVariant } from "@/lib/types";
 import { formatINR } from "@/lib/format";
 import { resolveImageUrl } from "@/lib/api";
+import {
+  MENU_COPY,
+  MenuLanguage,
+  getAllergenRawLabel,
+  getLocalizedDish,
+  getLocalizedTag,
+} from "@/lib/menuI18n";
 import { SpiceBadge, VegMarker } from "./VegMarker";
 
 interface ItemDetailModalProps {
   item: MenuItem | null;
+  lang?: MenuLanguage;
   onClose: () => void;
   onAddToCart: (params: {
     item: MenuItem;
@@ -19,7 +27,7 @@ interface ItemDetailModalProps {
   }) => void;
 }
 
-export function ItemDetailModal({ item, onClose, onAddToCart }: ItemDetailModalProps) {
+export function ItemDetailModal({ item, lang = "en", onClose, onAddToCart }: ItemDetailModalProps) {
   const [selectedVariant, setSelectedVariant] = useState<MenuVariant | undefined>(undefined);
   const [selectedAddOns, setSelectedAddOns] = useState<MenuAddOn[]>([]);
   const [quantity, setQuantity] = useState(1);
@@ -76,37 +84,58 @@ export function ItemDetailModal({ item, onClose, onAddToCart }: ItemDetailModalP
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <VegMarker isVeg={item.isVeg} />
-                <SpiceBadge level={item.spiceLevel} />
-                {item.tags.map((t) => (
-                  <span
-                    key={t}
-                    className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-orange-800"
-                  >
-                    {t}
-                  </span>
-                ))}
-              </div>
-              <h3 className="text-xl font-bold text-stone-900">{item.name}</h3>
-            </div>
-            <div className="text-lg font-bold text-stone-900 whitespace-nowrap">
-              {formatINR(item.price)}
-            </div>
-          </div>
+          {(() => {
+            const copy = MENU_COPY[lang];
+            const localized = getLocalizedDish(item, lang);
+            const prepMins = item.prepMinutes ?? 15;
+            return (
+              <>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <VegMarker isVeg={item.isVeg} />
+                      <SpiceBadge level={item.spiceLevel} />
+                      <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-semibold text-stone-700">
+                        <Clock className="h-3 w-3 text-orange-700" />
+                        ~{prepMins} {copy.prepMinUnit}
+                      </span>
+                      {item.tags.map((t) => (
+                        <span
+                          key={t}
+                          className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-orange-800"
+                        >
+                          {getLocalizedTag(t, lang)}
+                        </span>
+                      ))}
+                    </div>
+                    <h3 className="text-xl font-bold text-stone-900">{localized.name}</h3>
+                  </div>
+                  <div className="text-lg font-bold text-stone-900 whitespace-nowrap">
+                    {formatINR(item.price)}
+                  </div>
+                </div>
 
-          {item.description && (
-            <p className="text-sm leading-relaxed text-stone-600">{item.description}</p>
-          )}
+                {localized.description && (
+                  <p className="text-sm leading-relaxed text-stone-600">{localized.description}</p>
+                )}
 
-          {item.allergens.length > 0 && (
-            <div className="flex items-center gap-1.5 text-xs text-stone-500 bg-stone-50 rounded-xl px-3 py-2">
-              <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-              <span>Contains: {item.allergens.join(", ")}</span>
-            </div>
-          )}
+                {item.allergens.length > 0 && (
+                  <div className="flex items-center gap-1.5 text-xs text-stone-600 bg-amber-50/70 border border-amber-200/70 rounded-xl px-3 py-2 flex-wrap">
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                    <span className="font-semibold text-amber-900">{copy.containsAllergens}</span>
+                    {item.allergens.map((a) => (
+                      <span
+                        key={a}
+                        className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-stone-700 border border-amber-200"
+                      >
+                        {getAllergenRawLabel(a, lang)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {item.variants.length > 0 && (
             <div className="space-y-2 border-t border-stone-100 pt-3">
@@ -231,7 +260,9 @@ export function ItemDetailModal({ item, onClose, onAddToCart }: ItemDetailModalP
               }}
               className="flex-1 rounded-xl bg-orange-700 px-5 py-3.5 text-sm font-bold text-white shadow-sm hover:bg-orange-800 disabled:bg-stone-300"
             >
-              {item.isAvailable ? `Add to Cart • ${formatINR(totalPrice)}` : "Currently Sold Out"}
+              {item.isAvailable
+                ? `${lang === "hi" ? "कार्ट में जोड़ें" : "Add to Cart"} • ${formatINR(totalPrice)}`
+                : MENU_COPY[lang].soldOut}
             </button>
           </div>
         </div>

@@ -1,5 +1,18 @@
 "use client";
 
+import {
+  COMMON_ALLERGENS,
+  COMMON_DIETARY_TAGS,
+  MENU_COPY,
+  MenuLanguage,
+  getAllergenFreeChipLabel,
+  getAllergenRawLabel,
+  getLocalizedCategoryName,
+  getLocalizedDish,
+  getLocalizedTag,
+  getOrderEtaInfo,
+} from "@/lib/menuI18n";
+
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { io, Socket } from "socket.io-client";
@@ -16,11 +29,19 @@ import {
   ChevronRight,
   ExternalLink,
   AlertCircle,
+  Clock,
+  Globe,
+  ShieldCheck,
+  Gift,
+  MessageCircle,
+  User,
+  CheckCircle2,
 } from "lucide-react";
 import { apiFetch, resolveImageUrl, SOCKET_URL } from "@/lib/api";
 import { buildGoogleReviewUrl, formatINR } from "@/lib/format";
 import {
   CartEntry,
+  MemberOffer,
   MenuAddOn,
   MenuCategory,
   MenuItem,
@@ -35,12 +56,14 @@ import { ItemDetailModal } from "@/components/customer/ItemDetailModal";
 import { ServiceMenuModal } from "@/components/customer/ServiceMenuModal";
 import { CartAndOrdersModal } from "@/components/customer/CartAndOrdersModal";
 import { BillReceiptModal } from "@/components/customer/BillReceiptModal";
+import { CustomerLoginModal } from "@/components/customer/CustomerLoginModal";
 
 interface BootstrapResponse {
   restaurant: RestaurantInfo;
   table: TableInfo;
   session: TableSession;
   categories: MenuCategory[];
+  offers?: MemberOffer[];
   items: MenuItem[];
 }
 
@@ -56,15 +79,45 @@ export default function CustomerTableMenuPage() {
   const [table, setTable] = useState<TableInfo | null>(null);
   const [session, setSession] = useState<TableSession | null>(null);
   const [categories, setCategories] = useState<MenuCategory[]>([]);
+  const [offers, setOffers] = useState<MemberOffer[]>([]);
   const [items, setItems] = useState<MenuItem[]>([]);
 
-  // Filters
+  // Filters & Localization
+  const [lang, setLang] = useState<MenuLanguage>("en");
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeCategory, setActiveCategory] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [vegOnly, setVegOnly] = useState(false);
   const [tagFilter, setTagFilter] = useState<string>("ALL");
   const [priceFilter, setPriceFilter] = useState<"ALL" | "UNDER_200" | "200_350" | "ABOVE_350">("ALL");
-  const [excludedAllergen, setExcludedAllergen] = useState<string>("");
+  const [excludedAllergens, setExcludedAllergens] = useState<string[]>([]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("qr_dine_menu_lang");
+      if (saved === "en" || saved === "hi") setLang(saved);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleToggleLang = (next: MenuLanguage) => {
+    setLang(next);
+    try {
+      window.localStorage.setItem("qr_dine_menu_lang", next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const toggleExcludedAllergen = (allergen: string) => {
+    const key = allergen.toLowerCase();
+    setExcludedAllergens((prev) =>
+      prev.some((a) => a.toLowerCase() === key)
+        ? prev.filter((a) => a.toLowerCase() !== key)
+        : [...prev, allergen]
+    );
+  };
 
   // Cart & Idempotency
   const [cart, setCart] = useState<CartEntry[]>([]);
@@ -77,6 +130,7 @@ export default function CustomerTableMenuPage() {
   const [cartModalOpen, setCartModalOpen] = useState(false);
   const [cartInitialTab, setCartInitialTab] = useState<"cart" | "orders">("cart");
   const [billModalOpen, setBillModalOpen] = useState(false);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [toast, setToast] = useState("");
   const [socketConnected, setSocketConnected] = useState(false);
 
@@ -103,6 +157,7 @@ export default function CustomerTableMenuPage() {
         setTable(data.table);
         setSession(data.session);
         setCategories(data.categories);
+        setOffers(data.offers || []);
         setItems(data.items);
         localStorage.setItem(storageKey, data.session.id);
 
@@ -152,7 +207,15 @@ export default function CustomerTableMenuPage() {
 
     socket.on("session:updated", (updated: TableSession) => {
       if (updated?.id === session.id) {
-        setSession(updated);
+        setSession((prev) => {
+          if (updated.status === "PAID" && prev?.status !== "PAID") {
+            setBillModalOpen(true);
+            if (updated.customerWhatsapp) {
+              showToast(`Payment confirmed! Bill sent to WhatsApp ${updated.customerWhatsapp}`);
+            }
+          }
+          return updated;
+        });
       }
     });
 
@@ -349,17 +412,33 @@ export default function CustomerTableMenuPage() {
   };
 
   const allAllergens = useMemo(() => {
-    const set = new Set<string>();
-    items.forEach((i) => i.allergens.forEach((a) => set.add(a)));
-    return [...set];
+    const map = new Map<string, string>();
+    COMMON_ALLERGENS.forEach((a) => map.set(a.toLowerCase(), a));
+    items.forEach((i) =>
+      i.allergens.forEach((a) => {
+        const trimmed = a.trim();
+        if (trimmed && !map.has(trimmed.toLowerCase())) {
+          map.set(trimmed.toLowerCase(), trimmed);
+        }
+      })
+    );
+    return [...map.values()];
   }, [items]);
 
   const filteredItems = useMemo(() => {
+    const excludedSet = new Set(excludedAllergens.map((a) => a.toLowerCase()));
     return items.filter((item) => {
       if (activeCategory !== "ALL" && item.categoryId !== activeCategory) return false;
       if (vegOnly && !item.isVeg) return false;
-      if (tagFilter !== "ALL" && !item.tags.includes(tagFilter)) return false;
-      if (excludedAllergen && item.allergens.includes(excludedAllergen)) return false;
+      if (
+        excludedSet.size > 0 &&
+        item.allergens.some((a) => excludedSet.has(a.trim().toLowerCase()))
+      ) {
+        return false;
+      }
+      if (tagFilter !== "ALL" && !item.tags.some((t) => t.toLowerCase() === tagFilter.toLowerCase())) {
+        return false;
+      }
       if (priceFilter === "UNDER_200" && item.price >= 200) return false;
       if (priceFilter === "200_350" && (item.price < 200 || item.price > 350)) return false;
       if (priceFilter === "ABOVE_350" && item.price <= 350) return false;
@@ -367,14 +446,30 @@ export default function CustomerTableMenuPage() {
         const q = searchQuery.toLowerCase();
         if (
           !item.name.toLowerCase().includes(q) &&
-          !item.description.toLowerCase().includes(q)
+          !(item.nameHi || "").toLowerCase().includes(q) &&
+          !item.description.toLowerCase().includes(q) &&
+          !(item.descriptionHi || "").toLowerCase().includes(q) &&
+          !item.tags.some((t) => t.toLowerCase().includes(q))
         ) {
           return false;
         }
       }
       return true;
     });
-  }, [items, activeCategory, vegOnly, tagFilter, excludedAllergen, priceFilter, searchQuery]);
+  }, [items, activeCategory, vegOnly, tagFilter, excludedAllergens, priceFilter, searchQuery]);
+
+  const hasPreparingOrder = Boolean(
+    session?.orders.some(
+      (o) => o.status === "RECEIVED" || o.status === "ACCEPTED" || o.status === "PREPARING"
+    )
+  );
+
+  useEffect(() => {
+    if (!hasPreparingOrder) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasPreparingOrder]);
 
   const cartCount = cart.reduce((s, c) => s + c.quantity, 0);
   const cartSubtotal = cart.reduce((sum, c) => {
@@ -411,6 +506,8 @@ export default function CustomerTableMenuPage() {
   }
 
   const activeOrders = session.orders.filter((o) => o.status !== "CANCELLED");
+  const liveTrackOrders = activeOrders.filter((o) => o.status !== "SERVED");
+  const copy = MENU_COPY[lang];
 
   return (
     <div className="min-h-screen bg-[#FAF7F2] pb-32">
@@ -442,14 +539,62 @@ export default function CustomerTableMenuPage() {
               <p className="text-xs text-stone-400">{restaurant.tagline}</p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setServiceOpen(true)}
-              className="flex shrink-0 items-center gap-1.5 rounded-2xl bg-white/10 px-3.5 py-2.5 text-xs font-bold text-white hover:bg-white/20 transition"
-            >
-              <BellRing className="h-4 w-4 text-amber-400" />
-              <span>Waiter &amp; Info</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-2 flex-wrap justify-end">
+              {session.customerPhone ? (
+                <button
+                  type="button"
+                  onClick={() => setLoginModalOpen(true)}
+                  className="flex shrink-0 items-center gap-1.5 rounded-2xl border border-emerald-400/40 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 transition"
+                >
+                  <User className="h-3.5 w-3.5 text-emerald-300" />
+                  <span className="max-w-[90px] truncate">{session.customerName || "Member"}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setLoginModalOpen(true)}
+                  className="flex shrink-0 items-center gap-1.5 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-500 px-3.5 py-2 text-xs font-extrabold text-white shadow-sm hover:from-orange-600 hover:to-amber-600 transition"
+                >
+                  <User className="h-3.5 w-3.5" />
+                  <span>{copy.loginBtn}</span>
+                </button>
+              )}
+
+              <div
+                role="group"
+                aria-label="Menu Language"
+                className="inline-flex items-center rounded-2xl bg-white/10 p-0.5 text-xs font-bold"
+              >
+                <Globe className="ml-2 mr-1 h-3.5 w-3.5 text-amber-400" />
+                <button
+                  type="button"
+                  onClick={() => handleToggleLang("en")}
+                  className={`rounded-xl px-2.5 py-1.5 transition ${
+                    lang === "en" ? "bg-orange-600 text-white shadow-xs" : "text-stone-300 hover:text-white"
+                  }`}
+                >
+                  EN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleLang("hi")}
+                  className={`rounded-xl px-2.5 py-1.5 transition ${
+                    lang === "hi" ? "bg-orange-600 text-white shadow-xs" : "text-stone-300 hover:text-white"
+                  }`}
+                >
+                  हिंदी
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setServiceOpen(true)}
+                className="flex shrink-0 items-center gap-1.5 rounded-2xl bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20 transition"
+              >
+                <BellRing className="h-4 w-4 text-amber-400" />
+                <span className="hidden sm:inline">Waiter &amp; Info</span>
+              </button>
+            </div>
           </div>
 
           {/* Quick Actions Strip */}
@@ -460,7 +605,7 @@ export default function CustomerTableMenuPage() {
               className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-stone-800 px-3 py-1.5 text-xs font-semibold text-stone-200 hover:bg-stone-700"
             >
               <BellRing className="h-3.5 w-3.5 text-amber-400" />
-              Call Waiter
+              {copy.callWaiter}
             </button>
 
             {activeOrders.length > 0 && (
@@ -483,7 +628,7 @@ export default function CustomerTableMenuPage() {
                 >
                   <Receipt className="h-3.5 w-3.5" />
                   {session.status === "PAID"
-                    ? "View Receipt"
+                    ? copy.viewReceipt
                     : `Bill • ${formatINR(session.total)}`}
                 </button>
               </>
@@ -527,7 +672,7 @@ export default function CustomerTableMenuPage() {
                 aria-label="Search menu items"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search paneer, biryani, naan..."
+                placeholder={copy.searchPlaceholder}
                 className="w-full rounded-2xl border border-stone-200 bg-white py-2.5 pr-3 pl-10 text-sm outline-none focus:border-orange-600"
               />
             </div>
@@ -542,29 +687,35 @@ export default function CustomerTableMenuPage() {
               }`}
             >
               <VegMarker isVeg={true} />
-              <span>Veg Only</span>
+              <span>{copy.vegOnly}</span>
             </button>
           </div>
 
-          {/* Filter Chips Row */}
+          {/* Dietary & Price Chips Row */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-xs">
-            {[
-              { id: "ALL", label: "All Dishes" },
-              { id: "Bestseller", label: "Bestsellers" },
-              { id: "Chef's Special", label: "Chef's Special" },
-              { id: "New", label: "New" },
-            ].map((chip) => (
+            <button
+              type="button"
+              onClick={() => setTagFilter("ALL")}
+              className={`shrink-0 rounded-full px-3 py-1 font-semibold transition ${
+                tagFilter === "ALL"
+                  ? "bg-stone-900 text-white"
+                  : "bg-white border border-stone-200 text-stone-600"
+              }`}
+            >
+              {copy.allDishes}
+            </button>
+            {COMMON_DIETARY_TAGS.map((tag) => (
               <button
-                key={chip.id}
+                key={tag}
                 type="button"
-                onClick={() => setTagFilter(chip.id)}
+                onClick={() => setTagFilter((prev) => (prev === tag ? "ALL" : tag))}
                 className={`shrink-0 rounded-full px-3 py-1 font-semibold transition ${
-                  tagFilter === chip.id
+                  tagFilter === tag
                     ? "bg-stone-900 text-white"
                     : "bg-white border border-stone-200 text-stone-600"
                 }`}
               >
-                {chip.label}
+                {getLocalizedTag(tag, lang)}
               </button>
             ))}
 
@@ -574,28 +725,52 @@ export default function CustomerTableMenuPage() {
               aria-label="Filter by price"
               className="shrink-0 rounded-full border border-stone-200 bg-white px-3 py-1 text-xs font-semibold text-stone-600 outline-none"
             >
-              <option value="ALL">Any Price</option>
-              <option value="UNDER_200">Under ₹200</option>
-              <option value="200_350">₹200 – ₹350</option>
-              <option value="ABOVE_350">Above ₹350</option>
+              <option value="ALL">{copy.anyPrice}</option>
+              <option value="UNDER_200">{copy.under200}</option>
+              <option value="200_350">{copy.midPrice}</option>
+              <option value="ABOVE_350">{copy.above350}</option>
             </select>
-
-            {allAllergens.length > 0 && (
-              <select
-                value={excludedAllergen}
-                onChange={(e) => setExcludedAllergen(e.target.value)}
-                aria-label="Exclude allergen"
-                className="shrink-0 rounded-full border border-stone-200 bg-white px-3 py-1 text-xs font-semibold text-stone-600 outline-none"
-              >
-                <option value="">Allergen Filter</option>
-                {allAllergens.map((al) => (
-                  <option key={al} value={al}>
-                    Exclude {al}
-                  </option>
-                ))}
-              </select>
-            )}
           </div>
+
+          {/* Multi-Select Allergen-Free Filter Chips */}
+          {allAllergens.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px]">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 font-bold text-amber-900">
+                <ShieldCheck className="h-3 w-3 text-amber-700" />
+                {copy.allergenFreeHeading}:
+              </span>
+              {allAllergens.map((al) => {
+                const active = excludedAllergens.some(
+                  (x) => x.toLowerCase() === al.toLowerCase()
+                );
+                return (
+                  <button
+                    key={al}
+                    type="button"
+                    onClick={() => toggleExcludedAllergen(al)}
+                    aria-pressed={active}
+                    className={`shrink-0 rounded-full border px-2.5 py-1 font-semibold transition ${
+                      active
+                        ? "border-emerald-700 bg-emerald-600 text-white shadow-2xs"
+                        : "border-stone-200 bg-white text-stone-600 hover:border-stone-300"
+                    }`}
+                  >
+                    {active ? "✓ " : ""}
+                    {getAllergenFreeChipLabel(al, lang)}
+                  </button>
+                );
+              })}
+              {excludedAllergens.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setExcludedAllergens([])}
+                  className="shrink-0 rounded-full px-2 py-1 font-semibold text-orange-700 hover:underline"
+                >
+                  Clear ({excludedAllergens.length})
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Sticky Categories */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-0.5">
@@ -608,7 +783,7 @@ export default function CustomerTableMenuPage() {
                   : "bg-stone-200/70 text-stone-700 hover:bg-stone-200"
               }`}
             >
-              All ({items.length})
+              {copy.allCategories} ({items.length})
             </button>
             {categories.map((cat) => (
               <button
@@ -621,7 +796,7 @@ export default function CustomerTableMenuPage() {
                     : "bg-stone-200/70 text-stone-700 hover:bg-stone-200"
                 }`}
               >
-                {cat.name}
+                {getLocalizedCategoryName(cat, lang)}
               </button>
             ))}
           </div>
@@ -630,9 +805,227 @@ export default function CustomerTableMenuPage() {
 
       {/* Menu Grid */}
       <main className="mx-auto max-w-3xl px-4 pt-5 space-y-6">
+        {/* Customer Login Offer Banner / Unlocked Offers */}
+        {!session.customerPhone ? (
+          <div className="rounded-2xl border border-amber-200 bg-gradient-to-r from-amber-50 via-orange-50 to-white p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-600 text-white shadow-xs">
+                <Gift className="h-5 w-5" />
+              </span>
+              <div>
+                <div className="text-sm font-extrabold text-stone-900">
+                  {lang === "hi"
+                    ? "लॉगिन करें और ₹50 से 15% तक की छूट पाएं!"
+                    : "Unlock Flat ₹50 to 15% OFF Dining Offers!"}
+                </div>
+                <p className="text-xs text-stone-600 mt-0.5">{copy.loginPromoBanner}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLoginModalOpen(true)}
+              className="shrink-0 rounded-xl bg-orange-700 px-4 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-orange-800 transition"
+            >
+              {copy.loginUnlockBtn}
+            </button>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/80 via-white to-amber-50/50 p-4 space-y-3 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white">
+                  <Gift className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="text-xs font-extrabold text-stone-900">
+                    {lang === "hi"
+                      ? `नमस्ते ${session.customerName}! ${copy.offersHeading}`
+                      : `Hi ${session.customerName}! ${copy.offersHeading}`}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-medium">
+                    <MessageCircle className="h-3 w-3 text-emerald-600" />
+                    <span>
+                      {copy.billWhatsappTag}: <strong>{session.customerWhatsapp}</strong>
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(true)}
+                className="text-[11px] font-bold text-orange-700 hover:underline"
+              >
+                {lang === "hi" ? "नंबर बदलें" : "Edit Details"}
+              </button>
+            </div>
+
+            {offers.length > 0 && (
+              <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
+                {offers.map((offer) => {
+                  const applied = session.appliedOfferCode === offer.code;
+                  const currentCombinedSubtotal = session.subtotal + cartSubtotal;
+                  const unlocked = currentCombinedSubtotal >= offer.minSubtotal;
+                  const shortfall = Math.max(0, offer.minSubtotal - currentCombinedSubtotal);
+                  return (
+                    <div
+                      key={offer.code}
+                      className={`min-w-[210px] shrink-0 rounded-xl border p-3 flex flex-col justify-between gap-2 transition ${
+                        applied
+                          ? "border-emerald-600 bg-emerald-50/90 shadow-2xs"
+                          : "border-stone-200 bg-white"
+                      }`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="rounded-md bg-orange-100 px-2 py-0.5 text-[10px] font-extrabold text-orange-800">
+                            {offer.badge}
+                          </span>
+                          <span className="text-[10px] font-bold text-stone-400">
+                            {offer.code}
+                          </span>
+                        </div>
+                        <div className="text-xs font-bold text-stone-900">
+                          {lang === "hi" ? offer.titleHi : offer.title}
+                        </div>
+                        <div className="text-[11px] text-stone-500 leading-snug">
+                          {lang === "hi" ? offer.descriptionHi : offer.description}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-stone-100">
+                        <span
+                          className={`text-[10px] font-semibold ${
+                            unlocked ? "text-emerald-700" : "text-amber-700"
+                          }`}
+                        >
+                          {unlocked
+                            ? lang === "hi"
+                              ? "ऑर्डर पर लागू ✓"
+                              : "Ready to save ✓"
+                            : lang === "hi"
+                            ? `${formatINR(shortfall)} और जोड़ें`
+                            : `Add ${formatINR(shortfall)} more`}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={session.status === "PAID"}
+                          onClick={async () => {
+                            try {
+                              const nextCode = applied ? "" : offer.code;
+                              const res = await apiFetch<{ session: TableSession }>(
+                                `/api/public/sessions/${session.id}/offer`,
+                                {
+                                  method: "POST",
+                                  body: JSON.stringify({ tableToken, offerCode: nextCode }),
+                                }
+                              );
+                              setSession(res.session);
+                              showToast(
+                                nextCode
+                                  ? `Offer ${nextCode} applied to your table bill!`
+                                  : "Offer removed"
+                              );
+                            } catch (err: unknown) {
+                              showToast(err instanceof Error ? err.message : "Could not update offer");
+                            }
+                          }}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                            applied
+                              ? "bg-emerald-600 text-white"
+                              : "bg-stone-900 text-white hover:bg-stone-800"
+                          }`}
+                        >
+                          {applied ? (
+                            <span className="inline-flex items-center gap-1">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {lang === "hi" ? "लागू" : "Applied"}
+                            </span>
+                          ) : lang === "hi" ? (
+                            "चुनें"
+                          ) : (
+                            "Apply"
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {liveTrackOrders.length > 0 && (() => {
+          const latest = liveTrackOrders[liveTrackOrders.length - 1];
+          const eta = getOrderEtaInfo(latest, nowMs);
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                setCartInitialTab("orders");
+                setCartModalOpen(true);
+              }}
+              className="w-full rounded-2xl border border-orange-200 bg-gradient-to-r from-orange-50 via-amber-50/70 to-white p-4 text-left shadow-xs hover:border-orange-300 transition space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-orange-600 text-white">
+                    <Clock className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-extrabold uppercase tracking-wide text-orange-900">
+                        {copy.liveTracker} • Round #{latest.roundNumber}
+                      </span>
+                      <span className="rounded-full bg-white border border-orange-200 px-2 py-0.5 text-[10px] font-bold text-orange-800">
+                        {latest.status}
+                      </span>
+                    </div>
+                    <div className="text-xs text-stone-600">
+                      {copy.kitchenEtaPrefix}: ~{eta.totalMinutes} {copy.prepMinUnit}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div
+                    className={`text-sm font-extrabold tabular-nums ${
+                      eta.isComplete
+                        ? "text-emerald-700"
+                        : eta.isOverdue
+                        ? "text-amber-700"
+                        : "text-orange-700"
+                    }`}
+                  >
+                    {eta.isComplete
+                      ? copy.readyServed
+                      : eta.isOverdue
+                      ? copy.almostReady
+                      : `${copy.readyIn} ${eta.formattedRemaining}`}
+                  </div>
+                  <div className="text-[11px] font-semibold text-stone-400">
+                    {copy.viewOrders} →
+                  </div>
+                </div>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-orange-100">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    eta.isComplete
+                      ? "bg-emerald-500"
+                      : eta.isOverdue
+                      ? "bg-amber-500 animate-pulse"
+                      : "bg-orange-600"
+                  }`}
+                  style={{ width: `${eta.progressPct}%` }}
+                />
+              </div>
+            </button>
+          );
+        })()}
+
         {filteredItems.length === 0 ? (
           <div className="rounded-3xl bg-white p-10 text-center border border-stone-200/70 space-y-2">
-            <div className="font-bold text-stone-800">No dishes match your filters</div>
+            <div className="font-bold text-stone-800">{copy.noMatchingDishes}</div>
             <button
               type="button"
               onClick={() => {
@@ -641,16 +1034,18 @@ export default function CustomerTableMenuPage() {
                 setVegOnly(false);
                 setTagFilter("ALL");
                 setPriceFilter("ALL");
-                setExcludedAllergen("");
+                setExcludedAllergens([]);
               }}
               className="text-xs font-bold text-orange-700 hover:underline"
             >
-              Reset all filters
+              {copy.resetFilters}
             </button>
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             {filteredItems.map((item) => {
+              const localized = getLocalizedDish(item, lang);
+              const prepMins = item.prepMinutes ?? 15;
               const qtyInCart = getSimpleItemQtyInCart(item.id);
               const simpleEntry =
                 item.variants.length === 0 && item.addOns.length === 0
@@ -674,24 +1069,40 @@ export default function CustomerTableMenuPage() {
                     <div className="space-y-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <VegMarker isVeg={item.isVeg} />
+                        <span className="inline-flex items-center gap-0.5 rounded-md bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-600">
+                          <Clock className="h-2.5 w-2.5 text-orange-700" />
+                          ~{prepMins} {copy.prepMinUnit}
+                        </span>
                         {item.tags.map((t) => (
                           <span
                             key={t}
                             className="rounded-md bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800"
                           >
-                            {t}
+                            {getLocalizedTag(t, lang)}
                           </span>
                         ))}
                         {!item.isAvailable && (
                           <span className="rounded-md bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
-                            Sold Out
+                            {copy.soldOut}
                           </span>
                         )}
                       </div>
-                      <h3 className="font-bold text-stone-900 leading-snug">{item.name}</h3>
+                      <h3 className="font-bold text-stone-900 leading-snug">{localized.name}</h3>
                       <p className="line-clamp-2 text-xs text-stone-500 leading-relaxed">
-                        {item.description}
+                        {localized.description}
                       </p>
+                      {item.allergens.length > 0 && (
+                        <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                          {item.allergens.map((al) => (
+                            <span
+                              key={al}
+                              className="rounded bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800"
+                            >
+                              {getAllergenRawLabel(al, lang)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between pt-1">
@@ -702,7 +1113,9 @@ export default function CustomerTableMenuPage() {
                         <SpiceBadge level={item.spiceLevel} />
                       </div>
                       {(item.variants.length > 0 || item.addOns.length > 0) && (
-                        <span className="text-[10px] font-medium text-stone-400">Customisable</span>
+                        <span className="text-[10px] font-medium text-stone-400">
+                          {copy.customisable}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -716,7 +1129,7 @@ export default function CustomerTableMenuPage() {
                       {item.imageUrl ? (
                         <img
                           src={resolveImageUrl(item.imageUrl)}
-                          alt={item.name}
+                          alt={localized.name}
                           width={112}
                           height={96}
                           className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
@@ -727,14 +1140,14 @@ export default function CustomerTableMenuPage() {
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center bg-amber-50 text-[11px] font-semibold text-amber-800/60 px-2 text-center">
-                          {item.name}
+                          {localized.name}
                         </div>
                       )}
                     </div>
 
                     {!item.isAvailable ? (
                       <span className="w-full rounded-xl bg-stone-200 py-1.5 text-center text-xs font-bold text-stone-500">
-                        Sold Out
+                        {copy.soldOut}
                       </span>
                     ) : simpleEntry ? (
                       <div className="flex w-full items-center justify-between rounded-xl border border-orange-600 bg-orange-50 px-1 py-1">
@@ -764,7 +1177,7 @@ export default function CustomerTableMenuPage() {
                         onClick={() => quickAddSimpleItem(item)}
                         className="w-full rounded-xl border border-orange-600 bg-white py-1.5 text-xs font-extrabold text-orange-700 shadow-2xs hover:bg-orange-50 active:scale-95 transition"
                       >
-                        {qtyInCart > 0 ? `+ Add (${qtyInCart})` : "+ ADD"}
+                        {qtyInCart > 0 ? `+ ${copy.addMoreBtn} (${qtyInCart})` : copy.addBtn}
                       </button>
                     )}
                   </div>
@@ -823,9 +1236,23 @@ export default function CustomerTableMenuPage() {
                     Table {table.number} • {activeOrders.length} active{" "}
                     {activeOrders.length === 1 ? "round" : "rounds"}
                   </div>
-                  <div className="text-sm font-bold">
-                    Latest: {activeOrders[activeOrders.length - 1]?.status}
-                  </div>
+                  {(() => {
+                    const latest = activeOrders[activeOrders.length - 1];
+                    if (!latest) return null;
+                    const eta = getOrderEtaInfo(latest, nowMs);
+                    return (
+                      <div className="text-sm font-bold tabular-nums">
+                        {latest.status} •{" "}
+                        {latest.status === "SERVED"
+                          ? copy.orderServed
+                          : eta.isComplete
+                          ? copy.readyServed
+                          : eta.isOverdue
+                          ? copy.almostReady
+                          : `${copy.readyIn} ${eta.formattedRemaining}`}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <span className="text-xs font-bold text-amber-400">Track Orders →</span>
               </button>
@@ -847,6 +1274,7 @@ export default function CustomerTableMenuPage() {
       {/* Modals */}
       <ItemDetailModal
         item={detailItem}
+        lang={lang}
         onClose={() => setDetailItem(null)}
         onAddToCart={addToCart}
       />
@@ -868,6 +1296,7 @@ export default function CustomerTableMenuPage() {
       <CartAndOrdersModal
         open={cartModalOpen}
         initialTab={cartInitialTab}
+        lang={lang}
         onClose={() => setCartModalOpen(false)}
         restaurant={restaurant}
         session={session}
@@ -881,6 +1310,8 @@ export default function CustomerTableMenuPage() {
         onCancelOrder={cancelOrder}
         onReorderRound={reorderRound}
         onOpenBill={() => setBillModalOpen(true)}
+        onOpenLogin={() => setLoginModalOpen(true)}
+        offers={offers}
         unavailableWarning={unavailableWarning}
       />
 
@@ -915,6 +1346,51 @@ export default function CustomerTableMenuPage() {
           localStorage.removeItem(storageKey);
           setBillModalOpen(false);
           await loadBootstrap({ forceNew: true });
+        }}
+        onOpenLogin={() => setLoginModalOpen(true)}
+        onResendWhatsapp={async () => {
+          const res = await apiFetch<{ session: TableSession }>(
+            `/api/public/sessions/${session.id}/whatsapp-bill`,
+            {
+              method: "POST",
+              body: JSON.stringify({ tableToken, forceResend: true }),
+            }
+          );
+          setSession(res.session);
+          if (res.session.whatsappBillUrl && res.session.whatsappDispatchStatus !== "SENT_API") {
+            window.open(res.session.whatsappBillUrl, "_blank", "noopener,noreferrer");
+          }
+          showToast(`Bill sent to WhatsApp ${res.session.customerWhatsapp}`);
+        }}
+      />
+
+      <CustomerLoginModal
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        lang={lang}
+        restaurantName={restaurant.name}
+        initialName={session.customerName || ""}
+        initialMobile={session.customerPhone || ""}
+        initialWhatsapp={session.customerWhatsapp || ""}
+        isAlreadyLoggedIn={Boolean(session.customerPhone)}
+        onSubmit={async (payload) => {
+          const res = await apiFetch<{ session: TableSession; offers?: MemberOffer[] }>(
+            `/api/public/sessions/${session.id}/customer-login`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                tableToken,
+                ...payload,
+              }),
+            }
+          );
+          setSession(res.session);
+          if (res.offers) setOffers(res.offers);
+          showToast(
+            lang === "hi"
+              ? `स्वागत है ${res.session.customerName}! विशेष ऑफ़र अनलॉक हो गए हैं`
+              : `Welcome ${res.session.customerName}! Exclusive offers unlocked!`
+          );
         }}
       />
     </div>

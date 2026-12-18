@@ -93,11 +93,18 @@ export default function KitchenDisplayPage() {
     };
   }, [token, user, soundEnabled, loadOrders]);
 
-  const updateStatus = async (orderId: string, status: string) => {
+  const updateStatus = async (
+    orderId: string,
+    status: string,
+    estimatedPrepMinutes?: number
+  ) => {
     const res = await apiFetch<{ order: Order }>(`/api/manager/orders/${orderId}/status`, {
       method: "PATCH",
       token,
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({
+        status,
+        ...(estimatedPrepMinutes !== undefined ? { estimatedPrepMinutes } : {}),
+      }),
     });
     setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
   };
@@ -252,8 +259,8 @@ export default function KitchenDisplayPage() {
                     </div>
                   </div>
 
-                  {/* Status Pill */}
-                  <div className="px-4 pt-3 flex items-center justify-between">
+                  {/* Status Pill & ETA */}
+                  <div className="px-4 pt-3 flex items-center justify-between gap-2">
                     <span
                       className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wide ${
                         order.status === "RECEIVED"
@@ -268,6 +275,28 @@ export default function KitchenDisplayPage() {
                       <Flame className="h-3 w-3" />
                       {order.status}
                     </span>
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-bold text-slate-300">
+                        ETA ~{order.estimatedPrepMinutes || 15}m
+                      </span>
+                      {order.status !== "READY" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateStatus(
+                              order.id,
+                              order.status,
+                              Math.min(120, (order.estimatedPrepMinutes || 15) + 5)
+                            )
+                          }
+                          className="rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-slate-700"
+                          title="Add 5 minutes to guest ETA countdown"
+                        >
+                          +5m
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Items */}

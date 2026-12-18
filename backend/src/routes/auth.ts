@@ -9,6 +9,7 @@ import { requireAuth, signStaffToken, StaffRole } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { logActivity } from "../services/audit.js";
 import { verifyNeonAuthToken } from "../services/neonAuth.js";
+import { emitStaffUpdated } from "../socket.js";
 
 const router = Router();
 
@@ -318,7 +319,14 @@ router.post("/google", authLoginLimiter, validateBody(googleAuthSchema), async (
 
   // Case 3: New user after restaurant exists
   if (body.mode === "signup") {
-    const restaurant = await prisma.restaurant.findFirst({ orderBy: { createdAt: "asc" } });
+    const restaurant =
+      (await prisma.restaurant.findFirst({
+        where: { users: { some: { role: "OWNER", isActive: true } } },
+        orderBy: { createdAt: "desc" },
+      })) ||
+      (await prisma.restaurant.findFirst({
+        orderBy: { createdAt: "desc" },
+      }));
     if (!restaurant) {
       return res.status(404).json({ error: "Restaurant not initialized" });
     }
@@ -344,6 +352,14 @@ router.post("/google", authLoginLimiter, validateBody(googleAuthSchema), async (
       entityType: "User",
       entityId: pendingManager.id,
       details: { email: pendingManager.email },
+    });
+
+    emitStaffUpdated(restaurant.id, {
+      type: "SIGNUP_PENDING",
+      userId: pendingManager.id,
+      name: pendingManager.name,
+      email: pendingManager.email,
+      role: pendingManager.role,
     });
 
     return res.status(202).json({

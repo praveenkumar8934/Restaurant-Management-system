@@ -135,3 +135,9 @@ export function emitMenuUpdated(restaurantId: string, menuPayload: unknown) {
   io.to(`menu:${restaurantId}`).emit("menu:updated", menuPayload);
   io.to(`staff:${restaurantId}`).emit("menu:updated", menuPayload);
 }
+
+export function emitStaffUpdated(restaurantId: string, staffPayload: unknown) {
+  const io = getIO();
+  if (!io) return;
+  io.to(`staff:${restaurantId}`).emit("staff:updated", staffPayload);
+}

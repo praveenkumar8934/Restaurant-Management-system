@@ -83,7 +83,7 @@ function ManagerLoginInner() {
         if (res.pendingApproval) {
           setPendingMessage(
             res.message ||
-              "Manager signup request submitted. Ask the Restaurant Owner to enable your account in Staff & Settings."
+              "Manager signup request submitted. Ask the Restaurant Owner to accept your request in the Owner Dashboard (Team & Audit)."
           );
           return;
         }
@@ -93,6 +93,8 @@ function ManagerLoginInner() {
           localStorage.setItem("naveen_staff_user", JSON.stringify(res.user));
           if (res.user.role === "KITCHEN") {
             router.push("/kds");
+          } else if (res.user.role === "OWNER") {
+            router.push("/owner");
           } else {
             router.push("/manager");
           }
@@ -202,6 +204,8 @@ function ManagerLoginInner() {
       localStorage.setItem("naveen_staff_user", JSON.stringify(res.user));
       if (res.user.role === "KITCHEN") {
         router.push("/kds");
+      } else if (res.user.role === "OWNER") {
+        router.push("/owner");
       } else {
         router.push("/manager");
       }
@@ -223,7 +227,7 @@ function ManagerLoginInner() {
       });
       localStorage.setItem("naveen_staff_token", res.token);
       localStorage.setItem("naveen_staff_user", JSON.stringify(res.user));
-      router.push("/manager");
+      router.push("/owner");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Setup failed");
     } finally {

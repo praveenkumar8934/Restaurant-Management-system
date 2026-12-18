@@ -11,6 +11,12 @@ import {
 } from "../middleware/rateLimit.js";
 import { validateBody } from "../middleware/validate.js";
 import { recalculateSessionTotals } from "../services/billing.js";
+import { MEMBER_OFFERS, findOfferByCode } from "../services/offers.js";
+import {
+  dispatchWhatsAppBill,
+  formatDisplayPhone,
+  normalizeWhatsappDigits,
+} from "../services/whatsapp.js";
 import { CashfreeAdapter } from "../services/payment/CashfreeAdapter.js";
 import { getPaymentAdapter } from "../services/payment/RazorpayAdapter.js";
 import {
@@ -176,6 +182,7 @@ router.get("/t/:restaurantSlugOrId/:tableToken", publicScanLimiter, async (req, 
     table: fullSession?.table || table,
     session: fullSession,
     categories,
+    offers: MEMBER_OFFERS,
     items: items.map((item) => ({
       ...item,
       tags: JSON.parse(item.tagsJson || "[]") as string[],
@@ -338,6 +345,13 @@ router.post(
       where: { sessionId: session.id },
     });
 
+    const maxItemPrep = Math.max(
+      10,
+      ...body.items.map((reqItem) => itemMap.get(reqItem.itemId)?.prepMinutes || 15)
+    );
+    const batchBuffer = Math.min(8, Math.max(0, body.items.length - 2) * 2);
+    const estimatedPrepMinutes = Math.min(90, Math.max(5, maxItemPrep + batchBuffer));
+
     const createdOrder = await prisma.order.create({
       data: {
         restaurantId: session.restaurantId,
@@ -349,6 +363,7 @@ router.post(
         notes: body.notes,
         subtotal: orderSubtotal,
         taxAmount: orderTax,
+        estimatedPrepMinutes,
         items: { create: orderItemsData },
       },
       include: { items: true, table: true },
@@ -919,5 +934,164 @@ router.get("/sessions/:sessionId/receipt", async (req, res) => {
     },
   });
 });
+
+router.post(
+  "/sessions/:sessionId/customer-login",
+  publicServiceLimiter,
+  async (req, res) => {
+    const schema = z.object({
+      tableToken: z.string().min(8),
+      name: z.string().trim().min(2, "Please enter your name").max(80),
+      mobileNumber: z.string().trim().min(8, "Enter a valid mobile number").max(24),
+      sameAsMobile: z.boolean().optional().default(false),
+      whatsappNumber: z.string().trim().max(24).optional().default(""),
+      offerCode: z.string().trim().max(32).optional(),
+    });
+
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid input" });
+    }
+
+    const body = parsed.data;
+    const { sessionId } = req.params;
+
+    const session = await prisma.tableSession.findUnique({
+      where: { id: sessionId },
+      include: { table: true },
+    });
+    if (!session || !session.table.isActive || !safeTokenEquals(session.table.qrToken, body.tableToken)) {
+      return res.status(403).json({ error: "Invalid table token" });
+    }
+    if (session.status === "CLOSED") {
+      return res.status(400).json({ error: "Session is closed" });
+    }
+
+    const mobileDigits = normalizeWhatsappDigits(body.mobileNumber);
+    if (mobileDigits.length < 10 || mobileDigits.length > 15) {
+      return res.status(400).json({ error: "Please enter a valid 10-digit mobile number" });
+    }
+
+    const rawWa = body.sameAsMobile ? body.mobileNumber : body.whatsappNumber;
+    const waDigits = normalizeWhatsappDigits(rawWa);
+    if (waDigits.length < 10 || waDigits.length > 15) {
+      return res.status(400).json({
+        error: "Please enter a valid WhatsApp number or tick 'Same as mobile number'",
+      });
+    }
+
+    const validOffer =
+      body.offerCode && findOfferByCode(body.offerCode)
+        ? body.offerCode.trim().toUpperCase()
+        : session.appliedOfferCode || "SAVE50";
+
+    await prisma.tableSession.update({
+      where: { id: session.id },
+      data: {
+        customerName: body.name,
+        customerPhone: formatDisplayPhone(mobileDigits),
+        customerWhatsapp: formatDisplayPhone(waDigits),
+        customerLoggedInAt: session.customerLoggedInAt || new Date(),
+        appliedOfferCode: session.discountAmount > 0 && !session.appliedOfferCode ? "" : validOffer,
+      },
+    });
+
+    await recalculateSessionTotals(session.id);
+
+    if (session.status === "PAID") {
+      await dispatchWhatsAppBill(session.id, { forceResend: true }).catch(() => {});
+    }
+
+    const fullSession = await getFullSessionPayload(session.id);
+    emitSessionUpdated(session.restaurantId, session.id, fullSession);
+
+    return res.json({ session: fullSession, offers: MEMBER_OFFERS });
+  }
+);
+
+router.post(
+  "/sessions/:sessionId/offer",
+  publicServiceLimiter,
+  async (req, res) => {
+    const schema = z.object({
+      tableToken: z.string().min(8),
+      offerCode: z.string().trim().max(32),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid offer request" });
+    }
+
+    const { tableToken, offerCode } = parsed.data;
+    const session = await prisma.tableSession.findUnique({
+      where: { id: req.params.sessionId },
+      include: { table: true },
+    });
+    if (!session || !session.table.isActive || !safeTokenEquals(session.table.qrToken, tableToken)) {
+      return res.status(403).json({ error: "Invalid table token" });
+    }
+    if (!session.customerPhone) {
+      return res.status(400).json({ error: "Please log in with mobile & WhatsApp to apply member offers" });
+    }
+    if (session.status === "PAID" || session.status === "CLOSED") {
+      return res.status(400).json({ error: "Cannot change offer after payment" });
+    }
+
+    const cleanedCode = offerCode ? offerCode.toUpperCase() : "";
+    if (cleanedCode && !findOfferByCode(cleanedCode)) {
+      return res.status(400).json({ error: "Offer code not found" });
+    }
+
+    await prisma.tableSession.update({
+      where: { id: session.id },
+      data: {
+        appliedOfferCode: cleanedCode,
+        ...(cleanedCode ? {} : { discountAmount: 0, discountReason: "" }),
+      },
+    });
+
+    await recalculateSessionTotals(session.id);
+    const fullSession = await getFullSessionPayload(session.id);
+    emitSessionUpdated(session.restaurantId, session.id, fullSession);
+
+    return res.json({ session: fullSession });
+  }
+);
+
+router.post(
+  "/sessions/:sessionId/whatsapp-bill",
+  publicServiceLimiter,
+  async (req, res) => {
+    const schema = z.object({
+      tableToken: z.string().min(8),
+      forceResend: z.boolean().optional().default(true),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid request" });
+    }
+
+    const { tableToken, forceResend } = parsed.data;
+    const session = await prisma.tableSession.findUnique({
+      where: { id: req.params.sessionId },
+      include: { table: true },
+    });
+    if (!session || !session.table.isActive || !safeTokenEquals(session.table.qrToken, tableToken)) {
+      return res.status(403).json({ error: "Invalid table token" });
+    }
+    if (session.status !== "PAID") {
+      return res.status(400).json({ error: "Bill can be sent to WhatsApp after payment" });
+    }
+    if (!session.customerWhatsapp) {
+      return res.status(400).json({ error: "No WhatsApp number linked to this table session" });
+    }
+
+    const dispatch = await dispatchWhatsAppBill(session.id, { forceResend });
+    const fullSession = await getFullSessionPayload(session.id);
+    emitSessionUpdated(session.restaurantId, session.id, fullSession);
+
+    return res.json({ session: fullSession, dispatch });
+  }
+);
 
 export default router;
