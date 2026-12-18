@@ -1,6 +1,39 @@
 import crypto from "crypto";
 import QRCode from "qrcode";
-import { config } from "../config.js";
+import { config, getAllowedCorsOrigins } from "../config.js";
+
+function isLocalhostUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url);
+}
+
+/**
+ * Resolves the public frontend origin used inside table QR codes so scans from mobile devices
+ * always reach the deployed web app instead of localhost.
+ */
+export function resolvePublicAppBaseUrl(preferredOrigin?: string): string {
+  const allowed = new Set(getAllowedCorsOrigins());
+  const cleaned = (preferredOrigin || "").trim().replace(/^['"]+|['"]+$/g, "").replace(/\/+$/, "");
+
+  if (cleaned && allowed.has(cleaned) && !isLocalhostUrl(cleaned)) {
+    return cleaned;
+  }
+
+  const configured = config.appBaseUrl.replace(/\/$/, "");
+  if (configured && !isLocalhostUrl(configured)) {
+    return configured;
+  }
+
+  const firstPublicAllowed = [...allowed].find((u) => !isLocalhostUrl(u));
+  if (config.nodeEnv === "production" && firstPublicAllowed) {
+    return firstPublicAllowed;
+  }
+
+  if (cleaned && allowed.has(cleaned)) {
+    return cleaned;
+  }
+
+  return configured || "https://smart-dining-qr.vercel.app";
+}
 
 /**
  * Generates a high-entropy, non-guessable, HMAC-tagged table token
@@ -16,8 +49,12 @@ export function generateTableQrToken(restaurantId: string, tableNumber: number):
   return `tbl_${randomPart}_${sig}`;
 }
 
-export function buildTableMenuUrl(restaurantSlugOrId: string, qrToken: string): string {
-  const base = config.appBaseUrl.replace(/\/$/, "");
+export function buildTableMenuUrl(
+  restaurantSlugOrId: string,
+  qrToken: string,
+  preferredOrigin?: string
+): string {
+  const base = resolvePublicAppBaseUrl(preferredOrigin);
   return `${base}/t/${restaurantSlugOrId}/${qrToken}`;
 }
 

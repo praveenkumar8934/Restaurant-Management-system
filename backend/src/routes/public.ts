@@ -12,6 +12,7 @@ import {
 import { validateBody } from "../middleware/validate.js";
 import { recalculateSessionTotals } from "../services/billing.js";
 import { MEMBER_OFFERS, findOfferByCode } from "../services/offers.js";
+import { resolvePublicAppBaseUrl } from "../services/qr.js";
 import {
   dispatchWhatsAppBill,
   formatDisplayPhone,
@@ -575,9 +576,9 @@ router.post(
     const providerOrderId = `NVN_${Date.now()}_${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
     const adapter = getPaymentAdapter();
 
-    const returnBase = `${config.appBaseUrl.replace(/\/$/, "")}/t/${session.restaurant.slug}/${
-      session.table.qrToken
-    }`;
+    const returnBase = `${resolvePublicAppBaseUrl(req.headers.origin)}/t/${
+      session.restaurant.slug
+    }/${session.table.qrToken}`;
     const notifyUrl = `${config.apiBaseUrl.replace(/\/$/, "")}/api/webhooks/cashfree`;
 
     const gatewayOrder = await adapter.createOrder({

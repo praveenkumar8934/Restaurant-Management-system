@@ -1,6 +1,7 @@
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { logActivity } from "./audit.js";
+import { resolvePublicAppBaseUrl } from "./qr.js";
 
 function formatMoney(n: number): string {
   return `₹${n.toFixed(2)}`;
@@ -52,7 +53,7 @@ export function buildWhatsAppBillPayload(params: {
   items: Array<{ quantity: number; itemNameSnapshot: string; lineTotal: number }>;
 }) {
   const digits = normalizeWhatsappDigits(params.customerWhatsapp);
-  const receiptUrl = `${config.appBaseUrl.replace(/\/$/, "")}/t/${params.restaurantSlug}/${
+  const receiptUrl = `${resolvePublicAppBaseUrl()}/t/${params.restaurantSlug}/${
     params.tableToken
   }?sessionId=${params.sessionId}`;
 

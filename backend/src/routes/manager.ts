@@ -114,6 +114,9 @@ router.get("/bootstrap", async (req, res) => {
   const canSeeQr = role === "OWNER" || role === "MANAGER" || role === "WAITER";
   const canSeeSecrets = role === "OWNER" || role === "MANAGER";
 
+  const requestOrigin =
+    (typeof req.query.baseUrl === "string" ? req.query.baseUrl : "") || req.headers.origin;
+
   const tablesWithQr = await Promise.all(
     tables.map(async (t) => {
       const activeSession = activeSessions.find(
@@ -126,7 +129,7 @@ router.get("/bootstrap", async (req, res) => {
           activeSession: activeSession || null,
         };
       }
-      const url = buildTableMenuUrl(restaurant.slug, t.qrToken);
+      const url = buildTableMenuUrl(restaurant.slug, t.qrToken, requestOrigin);
       const qrDataUrl = await generateQrDataUrl(url);
       return {
         ...t,
@@ -680,7 +683,7 @@ router.post(
       },
     });
 
-    const menuUrl = buildTableMenuUrl(restaurant!.slug, table.qrToken);
+    const menuUrl = buildTableMenuUrl(restaurant!.slug, table.qrToken, req.headers.origin);
     const qrDataUrl = await generateQrDataUrl(menuUrl);
 
     await logActivity({
@@ -717,7 +720,7 @@ router.post(
       data: { qrToken: newQrToken },
     });
 
-    const menuUrl = buildTableMenuUrl(restaurant.slug, newQrToken);
+    const menuUrl = buildTableMenuUrl(restaurant.slug, newQrToken, req.headers.origin);
     const qrDataUrl = await generateQrDataUrl(menuUrl);
 
     await logActivity({
@@ -744,7 +747,9 @@ router.get("/tables/:tableId/qr.png", requireRoles("OWNER", "MANAGER"), async (r
   if (!restaurant || !table) {
     return res.status(404).json({ error: "Table not found" });
   }
-  const url = buildTableMenuUrl(restaurant.slug, table.qrToken);
+  const preferredOrigin =
+    (typeof req.query.baseUrl === "string" ? req.query.baseUrl : "") || req.headers.origin;
+  const url = buildTableMenuUrl(restaurant.slug, table.qrToken, preferredOrigin);
   const pngBuffer = await generateQrPngBuffer(url);
   res.setHeader("Content-Type", "image/png");
   res.setHeader(

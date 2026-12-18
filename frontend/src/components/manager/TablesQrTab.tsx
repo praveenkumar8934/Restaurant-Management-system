@@ -55,7 +55,9 @@ export function TablesQrTab({ token, restaurant, tables, onReload }: TablesQrTab
   };
 
   const downloadPng = async (table: TableInfo) => {
-    const res = await fetch(`${API_URL}/api/manager/tables/${table.id}/qr.png`, {
+    const baseUrl = typeof window !== "undefined" ? window.location.origin : "";
+    const qs = baseUrl ? `?baseUrl=${encodeURIComponent(baseUrl)}` : "";
+    const res = await fetch(`${API_URL}/api/manager/tables/${table.id}/qr.png${qs}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     const blob = await res.blob();

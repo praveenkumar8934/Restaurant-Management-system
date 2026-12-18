@@ -1023,7 +1023,20 @@ export default function CustomerTableMenuPage() {
           );
         })()}
 
-        {filteredItems.length === 0 ? (
+        {items.length === 0 ? (
+          <div className="rounded-3xl bg-white p-10 text-center border border-stone-200/70 space-y-2">
+            <div className="font-bold text-stone-800">
+              {lang === "hi"
+                ? "मेनू में अभी कोई व्यंजन जोड़ा नहीं गया है"
+                : "No dishes have been added to the menu yet"}
+            </div>
+            <p className="text-xs text-stone-500">
+              {lang === "hi"
+                ? "कृपया मैनेजर से मेनू स्टूडियो में व्यंजन जोड़ने के लिए कहें।"
+                : "Ask the restaurant manager to publish dishes from Menu Studio."}
+            </p>
+          </div>
+        ) : filteredItems.length === 0 ? (
           <div className="rounded-3xl bg-white p-10 text-center border border-stone-200/70 space-y-2">
             <div className="font-bold text-stone-800">{copy.noMatchingDishes}</div>
             <button
