@@ -4,24 +4,57 @@ import path from "path";
 dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 dotenv.config({ path: path.resolve(process.cwd(), "..", ".env") });
 
+function cleanEnvValue(raw: string | undefined): string {
+  return (raw || "").trim().replace(/^['"]+|['"]+$/g, "").replace(/\/+$/, "");
+}
+
+const isProd = (process.env.NODE_ENV || "development") === "production";
+const DEFAULT_PROD_APP_URL = "https://smart-dining-qr.vercel.app";
+const DEFAULT_PROD_API_URL = "https://restaurant-management-system-gu7f.onrender.com";
+
 export const config = {
   port: Number(process.env.PORT || 4000),
   nodeEnv: process.env.NODE_ENV || "development",
   jwtSecret: process.env.JWT_SECRET || "naveen-restaurant-dev-jwt-secret",
   tableTokenSecret: process.env.TABLE_TOKEN_SECRET || "naveen-restaurant-table-hmac-secret",
-  corsOrigin: process.env.CORS_ORIGIN || "http://localhost:3000",
-  appBaseUrl: process.env.APP_BASE_URL || "http://localhost:3000",
-  apiBaseUrl: process.env.API_BASE_URL || "http://localhost:4000",
+  corsOrigin: process.env.CORS_ORIGIN || (isProd ? DEFAULT_PROD_APP_URL : "http://localhost:3000"),
+  appBaseUrl:
+    cleanEnvValue(process.env.APP_BASE_URL) ||
+    (isProd ? DEFAULT_PROD_APP_URL : "http://localhost:3000"),
+  apiBaseUrl:
+    cleanEnvValue(process.env.API_BASE_URL) ||
+    (isProd ? DEFAULT_PROD_API_URL : "http://localhost:4000"),
   paymentProvider: (process.env.PAYMENT_PROVIDER || "cashfree").toLowerCase(),
   cashfreeEnv: process.env.CASHFREE_ENV || "sandbox",
   cashfreeAppId: process.env.CASHFREE_APP_ID || "",
   cashfreeSecretKey: process.env.CASHFREE_SECRET_KEY || "",
   cashfreeWebhookSecret: process.env.CASHFREE_WEBHOOK_SECRET || "naveen-sandbox-webhook-secret",
-  neonAuthBaseUrl: process.env.NEON_AUTH_BASE_URL || "",
-  neonAuthJwksUrl: process.env.NEON_AUTH_JWKS_URL || "",
+  neonAuthBaseUrl: cleanEnvValue(process.env.NEON_AUTH_BASE_URL),
+  neonAuthJwksUrl: cleanEnvValue(process.env.NEON_AUTH_JWKS_URL),
   whatsappCloudToken: process.env.WHATSAPP_CLOUD_TOKEN || "",
   whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || "",
 };
+
+/**
+ * Normalizes allowed CORS origins from env vars and includes the known deployed frontend origins.
+ */
+export function getAllowedCorsOrigins(): string[] {
+  const candidates = [
+    ...config.corsOrigin.split(","),
+    config.appBaseUrl,
+    DEFAULT_PROD_APP_URL,
+    "https://frontend-praveenkumar8934s-projects.vercel.app",
+  ];
+  if (!isProd) {
+    candidates.push("http://localhost:3000");
+  }
+  const normalized = new Set<string>();
+  for (const item of candidates) {
+    const clean = cleanEnvValue(item);
+    if (clean) normalized.add(clean);
+  }
+  return [...normalized];
+}
 
 const DEV_SECRETS = new Set([
   "naveen-restaurant-dev-jwt-secret",

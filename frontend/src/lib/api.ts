@@ -1,8 +1,17 @@
-export const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+function cleanPublicUrl(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw || "").trim().replace(/^['"]+|['"]+$/g, "").replace(/\/+$/, "");
+  return cleaned || fallback;
+}
 
-export const SOCKET_URL =
-  process.env.NEXT_PUBLIC_SOCKET_URL || "http://localhost:4000";
+export const API_URL = cleanPublicUrl(
+  process.env.NEXT_PUBLIC_API_URL,
+  "http://localhost:4000"
+);
+
+export const SOCKET_URL = cleanPublicUrl(
+  process.env.NEXT_PUBLIC_SOCKET_URL,
+  "http://localhost:4000"
+);
 
 export function resolveImageUrl(url: string): string {
   if (!url) return "";

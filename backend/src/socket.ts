@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { Server as HttpServer } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
 import jwt from "jsonwebtoken";
-import { config } from "./config.js";
+import { config, getAllowedCorsOrigins } from "./config.js";
 import { prisma } from "./db.js";
 
 let ioInstance: SocketIOServer | null = null;
@@ -16,10 +16,7 @@ function timingSafeEquals(a: string, b: string): boolean {
 export function initSocket(httpServer: HttpServer): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
     cors: {
-      origin: config.corsOrigin
-        .split(",")
-        .map((s) => s.trim().replace(/\/$/, ""))
-        .filter(Boolean),
+      origin: getAllowedCorsOrigins(),
       credentials: true,
     },
     transports: ["websocket", "polling"],

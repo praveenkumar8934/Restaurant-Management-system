@@ -3,7 +3,7 @@ import express from "express";
 import "express-async-errors";
 import cors from "cors";
 import helmet from "helmet";
-import { config } from "./config.js";
+import { config, getAllowedCorsOrigins } from "./config.js";
 import { prisma } from "./db.js";
 import { globalApiLimiter } from "./middleware/rateLimit.js";
 import authRoutes from "./routes/auth.js";
@@ -24,10 +24,7 @@ export function createApp() {
 
   app.use("/api", globalApiLimiter);
 
-  const allowedOrigins = config.corsOrigin
-    .split(",")
-    .map((s) => s.trim().replace(/\/$/, ""))
-    .filter(Boolean);
+  const allowedOrigins = getAllowedCorsOrigins();
 
   app.use(
     cors({
