@@ -122,17 +122,27 @@ router.get("/bootstrap", async (req, res) => {
       const activeSession = activeSessions.find(
         (s) => s.tableId === t.id && s.status !== "CLOSED"
       );
+      const hasActiveOrders = Boolean(
+        activeSession?.orders.some((o) => o.status !== "CANCELLED")
+      );
+      let tableRecord = t;
+      if (t.status === "OCCUPIED" && !hasActiveOrders) {
+        tableRecord = await prisma.table.update({
+          where: { id: t.id },
+          data: { status: "FREE" },
+        });
+      }
       if (!canSeeQr) {
-        const { qrToken: _omitted, ...safeTable } = t;
+        const { qrToken: _omitted, ...safeTable } = tableRecord;
         return {
           ...safeTable,
           activeSession: activeSession || null,
         };
       }
-      const url = buildTableMenuUrl(restaurant.slug, t.qrToken, requestOrigin);
+      const url = buildTableMenuUrl(restaurant.slug, tableRecord.qrToken, requestOrigin);
       const qrDataUrl = await generateQrDataUrl(url);
       return {
-        ...t,
+        ...tableRecord,
         menuUrl: url,
         qrDataUrl,
         activeSession: activeSession || null,

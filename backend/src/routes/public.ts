@@ -137,10 +137,10 @@ router.get("/t/:restaurantSlugOrId/:tableToken", publicScanLimiter, async (req, 
       },
     });
 
-    if (table.status === "FREE" || table.status === "PAID") {
+    if (table.status === "PAID") {
       const updatedTable = await prisma.table.update({
         where: { id: table.id },
-        data: { status: "OCCUPIED" },
+        data: { status: "FREE" },
       });
       emitTableUpdated(restaurant.id, updatedTable);
     }
@@ -435,6 +435,16 @@ router.post("/sessions/:sessionId/orders/:orderId/cancel", async (req, res) => {
 
   await recalculateSessionTotals(sessionId);
   const fullSession = await getFullSessionPayload(sessionId);
+
+  const remainingActiveOrders =
+    fullSession?.orders.filter((o) => o.status !== "CANCELLED").length || 0;
+  if (remainingActiveOrders === 0) {
+    const freedTable = await prisma.table.update({
+      where: { id: order.tableId },
+      data: { status: "FREE" },
+    });
+    emitTableUpdated(order.restaurantId, freedTable);
+  }
 
   emitOrderUpdated(order.restaurantId, sessionId, updatedOrder);
   emitSessionUpdated(order.restaurantId, sessionId, fullSession);
