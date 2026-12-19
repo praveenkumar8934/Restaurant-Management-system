@@ -13,6 +13,8 @@ import {
   AlertTriangle,
   Sparkles,
   Gift,
+  MapPin,
+  ShieldCheck,
 } from "lucide-react";
 import { CartEntry, MemberOffer, Order, RestaurantInfo, TableSession } from "@/lib/types";
 import { formatINR, formatTime } from "@/lib/format";
@@ -36,6 +38,9 @@ interface CartAndOrdersModalProps {
   onOpenBill: () => void;
   onOpenLogin?: () => void;
   offers?: MemberOffer[];
+  gpsCheckState?: "idle" | "checking" | "verified" | "error";
+  gpsCheckMessage?: string;
+  onVerifyGps?: () => Promise<void>;
   unavailableWarning: Array<{ itemId: string; name: string }>;
 }
 
@@ -57,6 +62,9 @@ export function CartAndOrdersModal({
   onOpenBill,
   onOpenLogin,
   offers = [],
+  gpsCheckState = "idle",
+  gpsCheckMessage = "",
+  onVerifyGps,
   unavailableWarning,
 }: CartAndOrdersModalProps) {
   const [tab, setTab] = useState<"cart" | "orders">(initialTab);
@@ -277,6 +285,57 @@ export function CartAndOrdersModal({
                       placeholder="Enter 4-digit table PIN"
                       className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm outline-none focus:border-orange-600"
                     />
+                  </div>
+                )}
+
+                {restaurant.gpsGuardEnabled && (
+                  <div
+                    className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 text-xs ${
+                      gpsCheckState === "verified"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                        : gpsCheckState === "error"
+                        ? "border-red-200 bg-red-50 text-red-900"
+                        : "border-sky-200 bg-sky-50/80 text-sky-950"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      {gpsCheckState === "verified" ? (
+                        <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <MapPin className="h-4 w-4 text-sky-600 shrink-0 mt-0.5" />
+                      )}
+                      <div>
+                        <div className="font-bold">
+                          {gpsCheckState === "verified"
+                            ? lang === "hi"
+                              ? "रेस्टोरेंट लोकेशन सत्यापित ✓"
+                              : "Inside Restaurant Verified ✓"
+                            : lang === "hi"
+                            ? `GPS सुरक्षा सक्रिय (${restaurant.gpsRadiusMeters ?? 100}m के भीतर)`
+                            : `Restaurant GPS Guard Active (${restaurant.gpsRadiusMeters ?? 100}m range)`}
+                        </div>
+                        <div className="text-[11px] opacity-85 mt-0.5">
+                          {gpsCheckMessage ||
+                            (lang === "hi"
+                              ? "ऑर्डर भेजने से पहले आपकी लोकेशन सत्यापित की जाएगी।"
+                              : "Your device location is checked before sending the order to prevent fake orders.")}
+                        </div>
+                      </div>
+                    </div>
+                    {onVerifyGps && (
+                      <button
+                        type="button"
+                        disabled={gpsCheckState === "checking"}
+                        onClick={() => onVerifyGps()}
+                        className="shrink-0 rounded-xl border border-current/25 bg-white px-3 py-1.5 text-[11px] font-bold hover:bg-stone-50 disabled:opacity-60"
+                      >
+                        {gpsCheckState === "checking"
+                          ? "..."
+                          : gpsCheckState === "verified"
+                          ? "Recheck"
+                          : "Verify"}
+                      </button>
+                    )}
                   </div>
                 )}
 

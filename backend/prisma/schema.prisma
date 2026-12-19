@@ -28,6 +28,10 @@ model Restaurant {
   serviceChargeRate       Float            @default(0.0)
   requireSessionPin       Boolean          @default(false)
   sessionPin              String           @default("4821")
+  gpsGuardEnabled         Boolean          @default(false)
+  gpsLatitude             Float?
+  gpsLongitude            Float?
+  gpsRadiusMeters         Int              @default(100)
   cancelWindowSeconds     Int              @default(60)
   cashAlertTimeoutMinutes Int              @default(15)
   createdAt               DateTime         @default(now())

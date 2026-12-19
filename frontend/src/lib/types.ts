@@ -17,6 +17,10 @@ export interface RestaurantInfo {
   serviceChargeRate: number;
   requireSessionPin: boolean;
   sessionPin?: string;
+  gpsGuardEnabled?: boolean;
+  gpsLatitude?: number | null;
+  gpsLongitude?: number | null;
+  gpsRadiusMeters?: number;
   cancelWindowSeconds: number;
 }
 

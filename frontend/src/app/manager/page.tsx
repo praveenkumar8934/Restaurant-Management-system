@@ -18,6 +18,7 @@ import {
   ExternalLink,
   Grid2X2,
   LogOut,
+  MapPin,
   Plus,
   QrCode,
   Receipt,
@@ -46,9 +47,10 @@ import {
 import { MenuManagerTab } from "@/components/manager/MenuManagerTab";
 import { TablesQrTab } from "@/components/manager/TablesQrTab";
 import { ReportsTab } from "@/components/manager/ReportsTab";
+import { GpsGuardTab } from "@/components/manager/GpsGuardTab";
 import { StaffOrderModal } from "@/components/manager/StaffOrderModal";
 
-type PortalTab = "orders" | "floor" | "alerts" | "billing" | "menu" | "tables" | "reports";
+type PortalTab = "orders" | "floor" | "alerts" | "billing" | "menu" | "tables" | "gps" | "reports";
 
 interface BootstrapData {
   restaurant: RestaurantInfo;
@@ -322,6 +324,7 @@ export default function ManagerPortalPage() {
     { id: "billing", label: "Billing & Cash", icon: Receipt, visible: canBill },
     { id: "menu", label: "Menu", icon: UtensilsCrossed, visible: isOwnerOrManager },
     { id: "tables", label: "Tables & QR", icon: QrCode, visible: isOwnerOrManager },
+    { id: "gps", label: "GPS Guard", icon: MapPin, visible: isOwnerOrManager },
     { id: "reports", label: "Reports", icon: BarChart3, visible: isOwnerOrManager || user.role === "CASHIER" },
   ];
 
@@ -646,7 +649,13 @@ export default function ManagerPortalPage() {
             >
               <div className="text-[11px] font-semibold text-stone-400">Open Bills</div>
               <div className="mt-1 text-2xl font-black text-white">
-                {data.activeSessions.filter((s) => s.status !== "PAID").length}
+                {
+                  data.activeSessions.filter(
+                    (s) =>
+                      s.status !== "PAID" &&
+                      (s.orders.some((o) => o.status !== "CANCELLED") || s.total > 0)
+                  ).length
+                }
               </div>
             </button>
           </div>
@@ -1127,13 +1136,19 @@ export default function ManagerPortalPage() {
                   Process cash handovers, apply courtesy discounts, or issue refunds
                 </p>
               </div>
-              {data.activeSessions.length === 0 ? (
+              {data.activeSessions.filter(
+                (s) => s.orders.some((o) => o.status !== "CANCELLED") || s.total > 0
+              ).length === 0 ? (
                 <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-10 text-center text-sm text-stone-400">
                   No open or recently paid table sessions.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                  {data.activeSessions.map((sess) => {
+                  {data.activeSessions
+                    .filter(
+                      (s) => s.orders.some((o) => o.status !== "CANCELLED") || s.total > 0
+                    )
+                    .map((sess) => {
                     const paidPayment = sess.payments.find((p) => p.status === "PAID");
                     return (
                       <div
@@ -1235,6 +1250,16 @@ export default function ManagerPortalPage() {
                 token={token}
                 restaurant={data.restaurant}
                 tables={data.tables}
+                onReload={() => loadBootstrap(token)}
+              />
+            </div>
+          )}
+
+          {tab === "gps" && (
+            <div className="rounded-3xl border border-white/15 bg-white/95 p-5 sm:p-6 text-stone-900 shadow-2xl">
+              <GpsGuardTab
+                token={token}
+                restaurant={data.restaurant}
                 onReload={() => loadBootstrap(token)}
               />
             </div>

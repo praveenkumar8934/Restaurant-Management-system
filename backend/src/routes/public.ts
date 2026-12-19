@@ -11,6 +11,8 @@ import {
 } from "../middleware/rateLimit.js";
 import { validateBody } from "../middleware/validate.js";
 import { recalculateSessionTotals } from "../services/billing.js";
+import { logActivity } from "../services/audit.js";
+import { checkRestaurantGeofence } from "../services/geo.js";
 import { MEMBER_OFFERS, findOfferByCode } from "../services/offers.js";
 import { resolvePublicAppBaseUrl } from "../services/qr.js";
 import {
@@ -178,6 +180,8 @@ router.get("/t/:restaurantSlugOrId/:tableToken", publicScanLimiter, async (req, 
       taxRate: restaurant.taxRate,
       serviceChargeRate: restaurant.serviceChargeRate,
       requireSessionPin: restaurant.requireSessionPin,
+      gpsGuardEnabled: restaurant.gpsGuardEnabled,
+      gpsRadiusMeters: restaurant.gpsRadiusMeters,
       cancelWindowSeconds: restaurant.cancelWindowSeconds,
     },
     table: fullSession?.table || table,
@@ -210,6 +214,13 @@ const createOrderSchema = z.object({
   idempotencyKey: z.string().min(8).max(128),
   sessionPin: z.string().optional(),
   notes: z.string().max(400).optional().default(""),
+  location: z
+    .object({
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      accuracy: z.number().min(0).max(50000).optional(),
+    })
+    .optional(),
   items: z
     .array(
       z.object({
@@ -271,6 +282,40 @@ router.post(
           requiresPin: true,
         });
       }
+    }
+
+    const geo = checkRestaurantGeofence({
+      restaurantName: session.restaurant.name,
+      gpsGuardEnabled: session.restaurant.gpsGuardEnabled,
+      gpsLatitude: session.restaurant.gpsLatitude,
+      gpsLongitude: session.restaurant.gpsLongitude,
+      gpsRadiusMeters: session.restaurant.gpsRadiusMeters,
+      customerLatitude: body.location?.latitude,
+      customerLongitude: body.location?.longitude,
+    });
+
+    if (!geo.allowed) {
+      if (geo.outOfRange) {
+        await logActivity({
+          restaurantId: session.restaurantId,
+          userName: session.customerName || "Guest",
+          action: "GPS_ORDER_BLOCKED",
+          entityType: "Table",
+          entityId: session.tableId,
+          details: {
+            tableNumber: session.table.number,
+            distanceMeters: geo.distanceMeters,
+            allowedRadiusMeters: geo.allowedRadiusMeters,
+          },
+        }).catch(() => {});
+      }
+      return res.status(403).json({
+        error: geo.reason,
+        requiresLocation: Boolean(geo.requiresLocation),
+        outOfRange: Boolean(geo.outOfRange),
+        distanceMeters: geo.distanceMeters,
+        allowedRadiusMeters: geo.allowedRadiusMeters,
+      });
     }
 
     // 3. Validate all menu items & availability (edge case: sold out after adding to cart)
@@ -1066,6 +1111,43 @@ router.post(
     emitSessionUpdated(session.restaurantId, session.id, fullSession);
 
     return res.json({ session: fullSession });
+  }
+);
+
+router.post(
+  "/sessions/:sessionId/verify-location",
+  publicServiceLimiter,
+  async (req, res) => {
+    const schema = z.object({
+      tableToken: z.string().min(8),
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Valid GPS coordinates are required" });
+    }
+
+    const { tableToken, latitude, longitude } = parsed.data;
+    const session = await prisma.tableSession.findUnique({
+      where: { id: req.params.sessionId },
+      include: { table: true, restaurant: true },
+    });
+    if (!session || !session.table.isActive || !safeTokenEquals(session.table.qrToken, tableToken)) {
+      return res.status(403).json({ error: "Invalid table token" });
+    }
+
+    const geo = checkRestaurantGeofence({
+      restaurantName: session.restaurant.name,
+      gpsGuardEnabled: session.restaurant.gpsGuardEnabled,
+      gpsLatitude: session.restaurant.gpsLatitude,
+      gpsLongitude: session.restaurant.gpsLongitude,
+      gpsRadiusMeters: session.restaurant.gpsRadiusMeters,
+      customerLatitude: latitude,
+      customerLongitude: longitude,
+    });
+
+    return res.json(geo);
   }
 );
 

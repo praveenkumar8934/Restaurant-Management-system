@@ -131,6 +131,8 @@ export default function CustomerTableMenuPage() {
   const [cartInitialTab, setCartInitialTab] = useState<"cart" | "orders">("cart");
   const [billModalOpen, setBillModalOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [gpsCheckState, setGpsCheckState] = useState<"idle" | "checking" | "verified" | "error">("idle");
+  const [gpsCheckMessage, setGpsCheckMessage] = useState("");
   const [toast, setToast] = useState("");
   const [socketConnected, setSocketConnected] = useState(false);
 
@@ -297,8 +299,87 @@ export default function CustomerTableMenuPage() {
   const getSimpleItemQtyInCart = (itemId: string) =>
     cart.filter((c) => c.item.id === itemId).reduce((s, c) => s + c.quantity, 0);
 
+  const captureGuestCoordinates = useCallback(async () => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      throw new Error(
+        "Your browser does not support GPS location. Please allow location access on a mobile or GPS-enabled browser to order."
+      );
+    }
+
+    return new Promise<{ latitude: number; longitude: number; accuracy: number }>((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          resolve({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+          });
+        },
+        (err) => {
+          if (err.code === 1) {
+            reject(
+              new Error(
+                "Location permission is required to verify you are inside the restaurant. Please allow location access and retry."
+              )
+            );
+          } else if (err.code === 3) {
+            reject(new Error("GPS signal timed out. Please turn on device location and retry."));
+          } else {
+            reject(new Error("Unable to detect your GPS location. Please turn on Location/GPS and try again."));
+          }
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      );
+    });
+  }, []);
+
+  const verifyGuestLocation = useCallback(async () => {
+    if (!session || !restaurant?.gpsGuardEnabled) return null;
+    setGpsCheckState("checking");
+    setGpsCheckMessage("");
+    try {
+      const coords = await captureGuestCoordinates();
+      const check = await apiFetch<{
+        allowed: boolean;
+        distanceMeters?: number;
+        allowedRadiusMeters: number;
+        reason?: string;
+      }>(`/api/public/sessions/${session.id}/verify-location`, {
+        method: "POST",
+        body: JSON.stringify({
+          tableToken,
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+        }),
+      });
+      if (!check.allowed) {
+        const msg = check.reason || "You appear to be outside the restaurant range.";
+        setGpsCheckState("error");
+        setGpsCheckMessage(msg);
+        throw new Error(msg);
+      }
+      setGpsCheckState("verified");
+      setGpsCheckMessage(
+        typeof check.distanceMeters === "number"
+          ? `Confirmed ~${check.distanceMeters}m from restaurant (within ${check.allowedRadiusMeters}m)`
+          : "Location confirmed inside restaurant"
+      );
+      return coords;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not verify GPS location";
+      setGpsCheckState("error");
+      setGpsCheckMessage(msg);
+      throw err;
+    }
+  }, [session, restaurant?.gpsGuardEnabled, captureGuestCoordinates, tableToken]);
+
   const placeOrder = async (notes: string, sessionPin?: string) => {
     if (!session || cart.length === 0) return;
+
+    let locationPayload: { latitude: number; longitude: number; accuracy: number } | undefined;
+    if (restaurant?.gpsGuardEnabled) {
+      locationPayload = (await verifyGuestLocation()) || undefined;
+    }
 
     if (!cartIdempotencyRef.current) {
       cartIdempotencyRef.current =
@@ -318,6 +399,7 @@ export default function CustomerTableMenuPage() {
             idempotencyKey: cartIdempotencyRef.current,
             sessionPin,
             notes,
+            location: locationPayload,
             items: cart.map((c) => ({
               itemId: c.item.id,
               quantity: c.quantity,
@@ -1325,6 +1407,11 @@ export default function CustomerTableMenuPage() {
         onOpenBill={() => setBillModalOpen(true)}
         onOpenLogin={() => setLoginModalOpen(true)}
         offers={offers}
+        gpsCheckState={gpsCheckState}
+        gpsCheckMessage={gpsCheckMessage}
+        onVerifyGps={async () => {
+          await verifyGuestLocation().catch(() => {});
+        }}
         unavailableWarning={unavailableWarning}
       />
 

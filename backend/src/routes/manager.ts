@@ -117,14 +117,21 @@ router.get("/bootstrap", async (req, res) => {
   const requestOrigin =
     (typeof req.query.baseUrl === "string" ? req.query.baseUrl : "") || req.headers.origin;
 
+  const isBillableSession = (s: (typeof activeSessions)[number]) =>
+    s.orders.some((o) => o.status !== "CANCELLED") || s.total > 0;
+
+  const billableSessions = activeSessions.filter(isBillableSession);
+
   const tablesWithQr = await Promise.all(
     tables.map(async (t) => {
-      const activeSession = activeSessions.find(
+      const rawActiveSession = activeSessions.find(
         (s) => s.tableId === t.id && s.status !== "CLOSED"
       );
       const hasActiveOrders = Boolean(
-        activeSession?.orders.some((o) => o.status !== "CANCELLED")
+        rawActiveSession?.orders.some((o) => o.status !== "CANCELLED")
       );
+      const activeSession =
+        rawActiveSession && isBillableSession(rawActiveSession) ? rawActiveSession : null;
       let tableRecord = t;
       if (t.status === "OCCUPIED" && !hasActiveOrders) {
         tableRecord = await prisma.table.update({
@@ -136,7 +143,7 @@ router.get("/bootstrap", async (req, res) => {
         const { qrToken: _omitted, ...safeTable } = tableRecord;
         return {
           ...safeTable,
-          activeSession: activeSession || null,
+          activeSession,
         };
       }
       const url = buildTableMenuUrl(restaurant.slug, tableRecord.qrToken, requestOrigin);
@@ -145,7 +152,7 @@ router.get("/bootstrap", async (req, res) => {
         ...tableRecord,
         menuUrl: url,
         qrDataUrl,
-        activeSession: activeSession || null,
+        activeSession,
       };
     })
   );
@@ -165,7 +172,7 @@ router.get("/bootstrap", async (req, res) => {
       tags: JSON.parse(m.tagsJson || "[]") as string[],
       allergens: JSON.parse(m.allergensJson || "[]") as string[],
     })),
-    activeSessions,
+    activeSessions: billableSessions,
   });
 });
 
@@ -1345,6 +1352,10 @@ const settingsSchema = z.object({
   serviceChargeRate: z.number().min(0).max(20).optional(),
   requireSessionPin: z.boolean().optional(),
   sessionPin: z.string().min(4).max(8).optional(),
+  gpsGuardEnabled: z.boolean().optional(),
+  gpsLatitude: z.number().min(-90).max(90).nullable().optional(),
+  gpsLongitude: z.number().min(-180).max(180).nullable().optional(),
+  gpsRadiusMeters: z.number().int().min(20).max(5000).optional(),
   cancelWindowSeconds: z.number().int().min(0).max(300).optional(),
 });
 
@@ -1354,6 +1365,22 @@ router.patch(
   validateBody(settingsSchema),
   async (req, res) => {
     const body = req.body as z.infer<typeof settingsSchema>;
+    const current = await prisma.restaurant.findUnique({
+      where: { id: req.user!.restaurantId },
+    });
+    if (!current) {
+      return res.status(404).json({ error: "Restaurant not found" });
+    }
+
+    const nextEnabled = body.gpsGuardEnabled ?? current.gpsGuardEnabled;
+    const nextLat = body.gpsLatitude !== undefined ? body.gpsLatitude : current.gpsLatitude;
+    const nextLng = body.gpsLongitude !== undefined ? body.gpsLongitude : current.gpsLongitude;
+    if (nextEnabled && (nextLat === null || nextLng === null)) {
+      return res.status(400).json({
+        error: "Please set restaurant GPS coordinates (or capture current location) before enabling GPS Guard.",
+      });
+    }
+
     const updated = await prisma.restaurant.update({
       where: { id: req.user!.restaurantId },
       data: body,
@@ -1370,6 +1397,22 @@ router.patch(
     });
 
     return res.json({ restaurant: updated });
+  }
+);
+
+router.get(
+  "/gps-logs",
+  requireRoles("OWNER", "MANAGER"),
+  async (req, res) => {
+    const logs = await prisma.activityLog.findMany({
+      where: {
+        restaurantId: req.user!.restaurantId,
+        action: "GPS_ORDER_BLOCKED",
+      },
+      orderBy: { createdAt: "desc" },
+      take: 20,
+    });
+    return res.json({ logs });
   }
 );
 

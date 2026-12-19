@@ -46,20 +46,20 @@ const SCENE_PRESETS: Array<{
 }> = [
   {
     id: "table",
-    label: "Mobile Menu",
-    caption: "Inspect floating Live Menu node",
-    icon: Smartphone,
+    label: "Cloche & Dish",
+    caption: "Lift the gold cloche to inspect signature dining",
+    icon: UtensilsCrossed,
   },
   {
     id: "qr",
-    label: "QR Prism",
-    caption: "Inspect frosted QR & NFC node",
+    label: "QR Stand",
+    caption: "Focus on the illuminated table QR & GPS ring",
     icon: QrCode,
   },
   {
     id: "evening",
-    label: "KDS Telemetry",
-    caption: "Inspect holographic Kitchen Display HUD",
+    label: "KDS & Bills",
+    caption: "Inspect live kitchen ETA & WhatsApp settlement",
     icon: ChefHat,
   },
 ];
