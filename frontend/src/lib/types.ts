@@ -17,6 +17,8 @@ export interface RestaurantInfo {
   serviceChargeRate: number;
   requireSessionPin: boolean;
   sessionPin?: string;
+  kdsLockEnabled?: boolean;
+  hasKdsPasscode?: boolean;
   gpsGuardEnabled?: boolean;
   gpsLatitude?: number | null;
   gpsLongitude?: number | null;

@@ -28,6 +28,8 @@ model Restaurant {
   serviceChargeRate       Float            @default(0.0)
   requireSessionPin       Boolean          @default(false)
   sessionPin              String           @default("4821")
+  kdsLockEnabled          Boolean          @default(false)
+  kdsPasscodeHash         String           @default("")
   gpsGuardEnabled         Boolean          @default(false)
   gpsLatitude             Float?
   gpsLongitude            Float?

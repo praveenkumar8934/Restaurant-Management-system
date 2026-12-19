@@ -4,6 +4,7 @@ import { Server as SocketIOServer, Socket } from "socket.io";
 import jwt from "jsonwebtoken";
 import { config, getAllowedCorsOrigins } from "./config.js";
 import { prisma } from "./db.js";
+import { verifyKdsUnlockToken } from "./services/kdsLock.js";
 
 let ioInstance: SocketIOServer | null = null;
 
@@ -49,28 +50,47 @@ export function initSocket(httpServer: HttpServer): SocketIOServer {
     );
 
     // Staff portal & KDS rooms — requires valid JWT and active user in DB
-    socket.on("join:staff", async (payload: { token?: string; view?: string }) => {
-      try {
-        if (!payload?.token) return;
-        const decoded = jwt.verify(payload.token, config.jwtSecret, {
-          algorithms: ["HS256"],
-        }) as {
-          userId: string;
-        };
-        const dbUser = await prisma.user.findUnique({
-          where: { id: decoded.userId },
-          select: { restaurantId: true, role: true, isActive: true },
-        });
-        if (!dbUser || !dbUser.isActive) return;
+    socket.on(
+      "join:staff",
+      async (payload: { token?: string; view?: string; kdsToken?: string }) => {
+        try {
+          if (!payload?.token) return;
+          const decoded = jwt.verify(payload.token, config.jwtSecret, {
+            algorithms: ["HS256"],
+          }) as {
+            userId: string;
+          };
+          const dbUser = await prisma.user.findUnique({
+            where: { id: decoded.userId },
+            select: { restaurantId: true, role: true, isActive: true },
+          });
+          if (!dbUser || !dbUser.isActive) return;
 
-        socket.join(`staff:${dbUser.restaurantId}`);
-        if (payload.view === "kds" || dbUser.role === "KITCHEN") {
-          socket.join(`kds:${dbUser.restaurantId}`);
+          socket.join(`staff:${dbUser.restaurantId}`);
+          if (payload.view === "kds" || dbUser.role === "KITCHEN") {
+            const restaurant = await prisma.restaurant.findUnique({
+              where: { id: dbUser.restaurantId },
+              select: { id: true, kdsLockEnabled: true, kdsPasscodeHash: true },
+            });
+            if (
+              restaurant &&
+              (!restaurant.kdsLockEnabled ||
+                verifyKdsUnlockToken(
+                  payload.kdsToken,
+                  restaurant.id,
+                  restaurant.kdsPasscodeHash
+                ))
+            ) {
+              socket.join(`kds:${dbUser.restaurantId}`);
+            } else if (restaurant?.kdsLockEnabled) {
+              socket.emit("kds:security_updated", { kdsLockEnabled: true });
+            }
+          }
+        } catch {
+          // Ignore invalid tokens silently
         }
-      } catch {
-        // Ignore invalid tokens silently
       }
-    });
+    );
   });
 
   ioInstance = io;
@@ -137,4 +157,14 @@ export function emitStaffUpdated(restaurantId: string, staffPayload: unknown) {
   const io = getIO();
   if (!io) return;
   io.to(`staff:${restaurantId}`).emit("staff:updated", staffPayload);
+}
+
+export function emitKdsSecurityUpdated(
+  restaurantId: string,
+  payload: { kdsLockEnabled: boolean }
+) {
+  const io = getIO();
+  if (!io) return;
+  io.to(`staff:${restaurantId}`).emit("kds:security_updated", payload);
+  io.to(`kds:${restaurantId}`).emit("kds:security_updated", payload);
 }

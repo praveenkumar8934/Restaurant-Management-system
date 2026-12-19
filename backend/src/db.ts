@@ -11,6 +11,9 @@ function buildNormalizedDatabaseUrl(): string | undefined {
     if (!url.searchParams.has("connect_timeout")) {
       url.searchParams.set("connect_timeout", "15");
     }
+    if (!url.searchParams.has("pool_timeout")) {
+      url.searchParams.set("pool_timeout", "25");
+    }
     if (url.hostname.includes("-pooler") && !url.searchParams.has("pgbouncer")) {
       url.searchParams.set("pgbouncer", "true");
     }
@@ -24,12 +27,13 @@ function isTransientDbError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const e = err as { code?: string; errorCode?: string; message?: string };
   const code = e.code || e.errorCode;
-  if (code === "P1001" || code === "P1017") return true;
+  if (code === "P1001" || code === "P1017" || code === "P2024") return true;
   if (typeof e.message === "string") {
     return (
       e.message.includes("Can't reach database server") ||
       e.message.includes("Server has closed the connection") ||
-      e.message.includes("Connection timed out")
+      e.message.includes("Connection timed out") ||
+      e.message.includes("Timed out fetching a new connection")
     );
   }
   return false;

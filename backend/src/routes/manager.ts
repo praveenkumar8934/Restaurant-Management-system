@@ -16,7 +16,9 @@ import {
   generateTableQrToken,
 } from "../services/qr.js";
 import { logActivity } from "../services/audit.js";
+import { signKdsUnlockToken, verifyKdsUnlockToken } from "../services/kdsLock.js";
 import {
+  emitKdsSecurityUpdated,
   emitMenuUpdated,
   emitOrderCreated,
   emitOrderUpdated,
@@ -111,6 +113,19 @@ router.get("/bootstrap", async (req, res) => {
   }
 
   const role = req.user!.role;
+  if (
+    role === "KITCHEN" &&
+    restaurant.kdsLockEnabled &&
+    !verifyKdsUnlockToken(req.header("x-kds-token"), restaurant.id, restaurant.kdsPasscodeHash)
+  ) {
+    return res.status(423).json({
+      error: "KDS is locked. Enter KDS PIN or password.",
+      locked: true,
+      kdsLockEnabled: true,
+      restaurantName: restaurant.name,
+    });
+  }
+
   const canSeeQr = role === "OWNER" || role === "MANAGER" || role === "WAITER";
   const canSeeSecrets = role === "OWNER" || role === "MANAGER";
 
@@ -157,9 +172,15 @@ router.get("/bootstrap", async (req, res) => {
     })
   );
 
+  const { kdsPasscodeHash: _kdsHash, ...restRestaurant } = restaurant;
   const safeRestaurant = canSeeSecrets
-    ? restaurant
-    : { ...restaurant, sessionPin: "", wifiPassword: "" };
+    ? { ...restRestaurant, hasKdsPasscode: Boolean(_kdsHash) }
+    : {
+        ...restRestaurant,
+        sessionPin: "",
+        wifiPassword: "",
+        hasKdsPasscode: Boolean(_kdsHash),
+      };
 
   return res.json({
     restaurant: safeRestaurant,
@@ -1413,6 +1434,145 @@ router.get(
       take: 20,
     });
     return res.json({ logs });
+  }
+);
+
+/**
+ * KDS Lock & Security Endpoints
+ */
+router.get("/kds/tickets", async (req, res) => {
+  const restaurant = await prisma.restaurant.findUnique({
+    where: { id: req.user!.restaurantId },
+  });
+  if (!restaurant) {
+    return res.status(404).json({ error: "Restaurant not found" });
+  }
+
+  if (
+    restaurant.kdsLockEnabled &&
+    !verifyKdsUnlockToken(req.header("x-kds-token"), restaurant.id, restaurant.kdsPasscodeHash)
+  ) {
+    return res.status(423).json({
+      error: "KDS is locked. Enter KDS PIN or password.",
+      locked: true,
+      kdsLockEnabled: true,
+      restaurantName: restaurant.name,
+    });
+  }
+
+  const orders = await prisma.order.findMany({
+    where: { restaurantId: restaurant.id },
+    include: { items: true, table: true },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+
+  const { kdsPasscodeHash: _kdsHash, sessionPin: _sp, wifiPassword: _wp, ...safeRestaurant } =
+    restaurant;
+
+  return res.json({
+    restaurant: { ...safeRestaurant, hasKdsPasscode: Boolean(_kdsHash) },
+    orders,
+  });
+});
+
+const kdsVerifySchema = z.object({
+  passcode: z.string().min(1).max(64),
+});
+
+router.post("/kds/verify", validateBody(kdsVerifySchema), async (req, res) => {
+  const { passcode } = req.body as z.infer<typeof kdsVerifySchema>;
+  const restaurant = await prisma.restaurant.findUnique({
+    where: { id: req.user!.restaurantId },
+  });
+  if (!restaurant) {
+    return res.status(404).json({ error: "Restaurant not found" });
+  }
+
+  if (!restaurant.kdsLockEnabled) {
+    return res.json({ ok: true, kdsLockEnabled: false, kdsToken: "" });
+  }
+
+  if (!restaurant.kdsPasscodeHash) {
+    return res.status(400).json({ error: "KDS PIN/password has not been configured by Manager." });
+  }
+
+  const valid = await bcrypt.compare(passcode.trim(), restaurant.kdsPasscodeHash);
+  if (!valid) {
+    return res.status(401).json({ error: "Incorrect KDS PIN or password." });
+  }
+
+  await logActivity({
+    restaurantId: restaurant.id,
+    userId: req.user!.userId,
+    userName: req.user!.name,
+    action: "KDS_UNLOCKED",
+    entityType: "Restaurant",
+    entityId: restaurant.id,
+    details: { role: req.user!.role },
+  });
+
+  const kdsToken = signKdsUnlockToken(restaurant.id, restaurant.kdsPasscodeHash);
+  return res.json({ ok: true, kdsLockEnabled: true, kdsToken });
+});
+
+const kdsSecuritySchema = z.object({
+  enabled: z.boolean(),
+  passcode: z.string().max(64).optional().default(""),
+});
+
+router.patch(
+  "/kds/security",
+  requireRoles("OWNER", "MANAGER"),
+  validateBody(kdsSecuritySchema),
+  async (req, res) => {
+    const { enabled, passcode } = req.body as z.infer<typeof kdsSecuritySchema>;
+    const current = await prisma.restaurant.findUnique({
+      where: { id: req.user!.restaurantId },
+    });
+    if (!current) {
+      return res.status(404).json({ error: "Restaurant not found" });
+    }
+
+    const trimmed = passcode.trim();
+    if (trimmed.length > 0 && trimmed.length < 4) {
+      return res
+        .status(400)
+        .json({ error: "KDS PIN or password must be at least 4 characters." });
+    }
+
+    if (enabled && !trimmed && !current.kdsPasscodeHash) {
+      return res.status(400).json({
+        error: "Please set a KDS PIN or password (min 4 characters) before enabling the lock.",
+      });
+    }
+
+    const nextHash = trimmed ? await bcrypt.hash(trimmed, 10) : current.kdsPasscodeHash;
+    const updated = await prisma.restaurant.update({
+      where: { id: current.id },
+      data: {
+        kdsLockEnabled: enabled,
+        kdsPasscodeHash: nextHash,
+      },
+    });
+
+    await logActivity({
+      restaurantId: current.id,
+      userId: req.user!.userId,
+      userName: req.user!.name,
+      action: "KDS_SECURITY_UPDATED",
+      entityType: "Restaurant",
+      entityId: updated.id,
+      details: { kdsLockEnabled: updated.kdsLockEnabled, passcodeUpdated: Boolean(trimmed) },
+    });
+
+    emitKdsSecurityUpdated(current.id, { kdsLockEnabled: updated.kdsLockEnabled });
+
+    return res.json({
+      ok: true,
+      kdsLockEnabled: updated.kdsLockEnabled,
+      hasKdsPasscode: Boolean(updated.kdsPasscodeHash),
+    });
   }
 );
 

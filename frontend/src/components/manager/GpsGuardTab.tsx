@@ -15,11 +15,19 @@ import {
 import { apiFetch } from "@/lib/api";
 import { formatTime } from "@/lib/format";
 import { RestaurantInfo } from "@/lib/types";
+import {
+  ColorMode,
+  OwnerThemeConfig,
+  getGlassSurfaces,
+  getGlassTheme,
+} from "@/components/owner/GlassCharts";
 
 interface GpsGuardTabProps {
   token: string;
   restaurant: RestaurantInfo;
   onReload: () => Promise<void>;
+  mode?: ColorMode;
+  theme?: OwnerThemeConfig;
 }
 
 interface GpsBlockedLog {
@@ -37,7 +45,17 @@ const RADIUS_PRESETS = [
   { value: 300, label: "300m • Large / Patio" },
 ];
 
-export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
+export function GpsGuardTab({
+  token,
+  restaurant,
+  onReload,
+  mode = "dark",
+  theme,
+}: GpsGuardTabProps) {
+  const s = getGlassSurfaces(mode);
+  const t = theme ?? getGlassTheme("nebula", mode);
+  const isLight = mode === "light";
+
   const [enabled, setEnabled] = useState(Boolean(restaurant.gpsGuardEnabled));
   const [latitude, setLatitude] = useState(
     restaurant.gpsLatitude != null ? String(restaurant.gpsLatitude) : ""
@@ -185,36 +203,46 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
     <div className="space-y-6">
       {/* Header Status Card */}
       <div
-        className={`rounded-2xl border p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${
+        className={`rounded-2xl border p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 backdrop-blur-xl ${
           enabled
-            ? "border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50/60"
-            : "border-stone-200 bg-stone-50"
+            ? isLight
+              ? "border-emerald-300 bg-emerald-50/90"
+              : "border-emerald-400/35 bg-emerald-500/[0.10]"
+            : s.tile
         }`}
       >
         <div className="flex items-start gap-3">
           <span
-            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
-              enabled ? "bg-emerald-600 text-white" : "bg-stone-200 text-stone-600"
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border ${
+              enabled
+                ? isLight
+                  ? "border-emerald-300 bg-emerald-600 text-white"
+                  : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
+                : isLight
+                  ? "border-slate-200 bg-slate-100 text-slate-600"
+                  : "border-white/15 bg-white/[0.08] text-slate-300"
             }`}
           >
             {enabled ? <ShieldCheck className="h-6 w-6" /> : <ShieldAlert className="h-6 w-6" />}
           </span>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-lg font-extrabold text-stone-900">
+              <h2 className={`text-lg font-extrabold ${s.headingText}`}>
                 Restaurant GPS Order Guard
               </h2>
               <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
                   enabled
-                    ? "bg-emerald-600 text-white"
-                    : "bg-stone-300 text-stone-700"
+                    ? isLight
+                      ? "border-emerald-300 bg-emerald-100 text-emerald-800"
+                      : "border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
+                    : t.badgeCls
                 }`}
               >
                 {enabled ? `ACTIVE • ${radiusMeters}m RANGE` : "DISABLED"}
               </span>
             </div>
-            <p className="text-xs text-stone-600 mt-1">
+            <p className={`text-xs mt-1 ${s.mutedText}`}>
               Blocks fake or prank QR orders placed remotely from outside the restaurant. Only
               customers physically inside your selected radius can submit orders (waiter-assisted
               POS orders remain unaffected).
@@ -222,35 +250,60 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
           </div>
         </div>
 
-        <label className="inline-flex cursor-pointer items-center gap-2.5 self-start sm:self-center rounded-xl border border-stone-200 bg-white px-4 py-2.5 shadow-2xs select-none">
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(e) => {
-              setEnabled(e.target.checked);
-              setSavedMsg("");
-            }}
-            className="h-4 w-4 rounded accent-emerald-600"
-          />
-          <span className="text-xs font-extrabold text-stone-900">
+        {/* Sleek Custom Toggle Pill (replaces harsh default browser checkbox) */}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          onClick={() => {
+            setEnabled((prev) => !prev);
+            setSavedMsg("");
+          }}
+          className={`inline-flex shrink-0 cursor-pointer items-center gap-3 self-start sm:self-center rounded-xl border px-3.5 py-2.5 transition ${s.ghostBtn}`}
+        >
+          <span
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+              enabled
+                ? "bg-emerald-500"
+                : isLight
+                  ? "bg-slate-300"
+                  : "bg-white/20"
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                enabled ? "translate-x-4.5" : "translate-x-1"
+              }`}
+            />
+          </span>
+          <span className={`text-xs font-extrabold ${s.headingText}`}>
             {enabled ? "GPS Guard On" : "Enable GPS Guard"}
           </span>
-        </label>
+        </button>
       </div>
 
       {/* Main Configuration Form */}
-      <form
-        onSubmit={handleSave}
-        className="rounded-2xl border border-stone-200 bg-white p-5 space-y-5"
-      >
+      <form onSubmit={handleSave} className={`${s.tile} p-5 space-y-5`}>
         {errorMsg && (
-          <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-700 flex items-center gap-2">
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 ${
+              isLight
+                ? "border-rose-300 bg-rose-50 text-rose-800"
+                : "border-rose-400/35 bg-rose-500/15 text-rose-200"
+            }`}
+          >
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{errorMsg}</span>
           </div>
         )}
         {savedMsg && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 ${
+              isLight
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                : "border-emerald-400/35 bg-emerald-500/15 text-emerald-200"
+            }`}
+          >
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             <span>{savedMsg}</span>
           </div>
@@ -260,11 +313,11 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-extrabold text-stone-900 flex items-center gap-1.5">
-                <MapPin className="h-4 w-4 text-orange-600" />
+              <h3 className={`text-sm font-extrabold flex items-center gap-1.5 ${s.headingText}`}>
+                <MapPin className="h-4 w-4" style={{ color: t.accentHex }} />
                 <span>1. Restaurant Center Coordinates</span>
               </h3>
-              <p className="text-xs text-stone-500">
+              <p className={`text-xs ${s.mutedText}`}>
                 Stand inside your restaurant and click capture, or paste coordinates from Google Maps.
               </p>
             </div>
@@ -273,20 +326,28 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
               type="button"
               disabled={locating}
               onClick={handleCaptureCurrentLocation}
-              className="inline-flex items-center gap-2 rounded-xl bg-stone-900 px-4 py-2 text-xs font-bold text-white hover:bg-stone-800 disabled:opacity-60 transition"
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-60 ${s.ghostBtn}`}
             >
-              <Navigation className="h-3.5 w-3.5 text-amber-400" />
+              <Navigation className="h-3.5 w-3.5" style={{ color: t.accentHex }} />
               <span>{locating ? "Capturing GPS..." : "Use My Current Location"}</span>
             </button>
           </div>
 
           {accuracyMsg && (
-            <div className="text-xs font-semibold text-emerald-700">{accuracyMsg}</div>
+            <div
+              className={`text-xs font-semibold ${
+                isLight ? "text-emerald-700" : "text-emerald-300"
+              }`}
+            >
+              {accuracyMsg}
+            </div>
           )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wide text-stone-500 mb-1">
+              <label
+                className={`block text-[11px] font-bold uppercase tracking-wide mb-1 ${s.mutedText}`}
+              >
                 Latitude
               </label>
               <input
@@ -295,12 +356,14 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
                 value={latitude}
                 onChange={(e) => setLatitude(e.target.value)}
                 placeholder="e.g., 28.613939"
-                className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-orange-600"
+                className={s.input}
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wide text-stone-500 mb-1">
+              <label
+                className={`block text-[11px] font-bold uppercase tracking-wide mb-1 ${s.mutedText}`}
+              >
                 Longitude
               </label>
               <input
@@ -309,12 +372,14 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
                 value={longitude}
                 onChange={(e) => setLongitude(e.target.value)}
                 placeholder="e.g., 77.209021"
-                className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-orange-600"
+                className={s.input}
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wide text-stone-500 mb-1">
+              <label
+                className={`block text-[11px] font-bold uppercase tracking-wide mb-1 ${s.mutedText}`}
+              >
                 Quick Paste (Lat, Lng)
               </label>
               <input
@@ -322,7 +387,7 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
                 value={pasteCoord}
                 onChange={(e) => handlePasteCoordinates(e.target.value)}
                 placeholder="Paste 28.6139, 77.2090"
-                className="w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm outline-none focus:border-orange-600 focus:bg-white"
+                className={s.input}
               />
             </div>
           </div>
@@ -334,7 +399,8 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
               )}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-orange-700 hover:underline"
+              className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline"
+              style={{ color: t.accentHex }}
             >
               <span>Verify restaurant pin on Google Maps</span>
               <ExternalLink className="h-3.5 w-3.5" />
@@ -343,14 +409,15 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
         </div>
 
         {/* Step 2: Radius Range */}
-        <div className="space-y-3 border-t border-stone-100 pt-4">
+        <div className={`space-y-3 border-t pt-4 ${s.divider}`}>
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-extrabold text-stone-900">
+              <h3 className={`text-sm font-extrabold ${s.headingText}`}>
                 2. Allowed Ordering Range ({radiusMeters} meters)
               </h3>
-              <p className="text-xs text-stone-500">
-                Recommended 100m–150m to account for indoor mobile GPS drift while blocking outside orders.
+              <p className={`text-xs ${s.mutedText}`}>
+                Recommended 100m–150m to account for indoor mobile GPS drift while blocking outside
+                orders.
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -360,9 +427,9 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
                 max={5000}
                 value={radiusMeters}
                 onChange={(e) => setRadiusMeters(Number(e.target.value) || 100)}
-                className="w-20 rounded-xl border border-stone-200 px-2.5 py-1.5 text-sm font-bold text-center outline-none focus:border-orange-600"
+                className={`${s.input} !w-20 !px-2.5 !py-1.5 font-bold text-center`}
               />
-              <span className="text-xs font-semibold text-stone-500">m</span>
+              <span className={`text-xs font-semibold ${s.mutedText}`}>m</span>
             </div>
           </div>
 
@@ -373,9 +440,7 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
                 type="button"
                 onClick={() => setRadiusMeters(preset.value)}
                 className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
-                  radiusMeters === preset.value
-                    ? "border-orange-600 bg-orange-50 text-orange-900"
-                    : "border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                  radiusMeters === preset.value ? t.activeNavCls : s.ghostBtn
                 }`}
               >
                 {preset.label}
@@ -390,15 +455,16 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
             step={10}
             value={Math.min(500, radiusMeters)}
             onChange={(e) => setRadiusMeters(Number(e.target.value))}
-            className="w-full accent-orange-600"
+            className="w-full"
+            style={{ accentColor: t.accentHex }}
           />
         </div>
 
-        <div className="flex items-center justify-end pt-2 border-t border-stone-100">
+        <div className={`flex items-center justify-end pt-2 border-t ${s.divider}`}>
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 rounded-xl bg-orange-700 px-5 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-orange-800 disabled:opacity-60 transition"
+            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-extrabold disabled:opacity-60 transition ${t.ctaCls}`}
           >
             <Save className="h-4 w-4" />
             <span>{saving ? "Saving..." : "Save GPS Guard Settings"}</span>
@@ -407,20 +473,21 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
       </form>
 
       {/* Blocked Outside Attempts Log */}
-      <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3">
+      <div className={`${s.tile} p-5 space-y-3`}>
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-sm font-extrabold text-stone-900">
+            <h3 className={`text-sm font-extrabold ${s.headingText}`}>
               Blocked Out-of-Range Order Attempts
             </h3>
-            <p className="text-xs text-stone-500">
-              Real-time log of remote QR orders rejected outside your {radiusMeters}m restaurant radius.
+            <p className={`text-xs ${s.mutedText}`}>
+              Real-time log of remote QR orders rejected outside your {radiusMeters}m restaurant
+              radius.
             </p>
           </div>
           <button
             type="button"
             onClick={fetchBlockedLogs}
-            className="inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-50"
+            className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold ${s.ghostBtn}`}
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Refresh</span>
@@ -428,11 +495,17 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
         </div>
 
         {logs.length === 0 ? (
-          <div className="rounded-xl bg-stone-50 border border-stone-200/70 p-4 text-xs text-stone-500 text-center">
+          <div
+            className={`rounded-xl border p-4 text-xs text-center ${
+              isLight
+                ? "border-slate-200 bg-slate-50 text-slate-500"
+                : "border-white/[0.08] bg-black/25 text-slate-400"
+            }`}
+          >
             No remote out-of-range order attempts blocked yet.
           </div>
         ) : (
-          <div className="space-y-2 max-h-64 overflow-y-auto">
+          <div className={`space-y-2 max-h-64 overflow-y-auto pr-1 ${s.scrollCls}`}>
             {logs.map((log) => {
               let details: {
                 tableNumber?: number;
@@ -447,19 +520,25 @@ export function GpsGuardTab({ token, restaurant, onReload }: GpsGuardTabProps) {
               return (
                 <div
                   key={log.id}
-                  className="flex items-center justify-between rounded-xl border border-red-200/80 bg-red-50/50 px-3.5 py-2.5 text-xs"
+                  className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs ${
+                    isLight
+                      ? "border-rose-200 bg-rose-50/70"
+                      : "border-rose-400/30 bg-rose-500/[0.1]"
+                  }`}
                 >
                   <div>
-                    <span className="font-bold text-red-900">
+                    <span
+                      className={`font-bold ${isLight ? "text-rose-800" : "text-rose-200"}`}
+                    >
                       Table #{details.tableNumber ?? "?"}
                     </span>
-                    <span className="mx-1.5 text-stone-400">•</span>
-                    <span className="text-stone-700">
+                    <span className={`mx-1.5 ${s.subtleText}`}>•</span>
+                    <span className={s.bodyText}>
                       Blocked {log.userName || "Guest"} (~{details.distanceMeters ?? "?"}m away,
                       limit {details.allowedRadiusMeters ?? "?"}m)
                     </span>
                   </div>
-                  <span className="text-[11px] font-medium text-stone-500">
+                  <span className={`text-[11px] font-medium ${s.mutedText}`}>
                     {formatTime(log.createdAt)}
                   </span>
                 </div>

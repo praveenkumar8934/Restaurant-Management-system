@@ -255,12 +255,6 @@ export default function HomePage() {
               >
                 Manager Portal
               </Link>
-              <Link
-                href="/kds"
-                className="rounded-xl bg-amber-200 px-4 py-2 text-xs font-bold text-stone-950 hover:bg-amber-100 transition"
-              >
-                Kitchen Display
-              </Link>
             </div>
           </div>
         </header>
