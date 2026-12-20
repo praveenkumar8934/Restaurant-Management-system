@@ -17,7 +17,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { CartEntry, MemberOffer, Order, RestaurantInfo, TableSession } from "@/lib/types";
-import { formatINR, formatTime } from "@/lib/format";
+import { formatINR, formatTime, safeJsonParse } from "@/lib/format";
 import { VegMarker } from "./VegMarker";
 
 import { MENU_COPY, MenuLanguage, getLocalizedDish, getOrderEtaInfo } from "@/lib/menuI18n";
@@ -526,9 +526,10 @@ export function CartAndOrdersModal({
 
                     <div className="space-y-1 text-sm">
                       {order.items.map((it) => {
-                        const addOns = JSON.parse(it.addOnsJsonSnapshot || "[]") as Array<{
-                          name: string;
-                        }>;
+                        const addOns = safeJsonParse<Array<{ name: string }>>(
+                          it.addOnsJsonSnapshot,
+                          []
+                        );
                         const details = [
                           it.variantNameSnapshot,
                           ...addOns.map((a) => `+ ${a.name}`),

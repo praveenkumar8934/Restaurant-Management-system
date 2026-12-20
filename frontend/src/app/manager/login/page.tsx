@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { createAuthClient } from "@neon/auth";
 import { apiFetch } from "@/lib/api";
+import { safeJsonParse } from "@/lib/format";
 import { StaffUser } from "@/lib/types";
 
 interface SetupStatusResponse {
@@ -230,9 +231,11 @@ function ManagerLoginInner() {
     if (!isGoogleCallback || !googleAuthUrl) return;
 
     const rawIntent = sessionStorage.getItem("neon_google_intent");
-    const intent = rawIntent
-      ? (JSON.parse(rawIntent) as { mode: "login" | "signup" | "setup"; restaurantName?: string })
-      : { mode: needsSetup ? ("setup" as const) : ("login" as const) };
+    const fallbackIntent = { mode: needsSetup ? ("setup" as const) : ("login" as const) };
+    const intent = safeJsonParse<{
+      mode: "login" | "signup" | "setup";
+      restaurantName?: string;
+    }>(rawIntent, fallbackIntent);
 
     const client = createAuthClient(googleAuthUrl);
     setLoading(true);

@@ -492,7 +492,7 @@ describe("QR-Based Smart Restaurant Ordering System — PRD Acceptance & Edge-Ca
 
     const signupRes = await request(app)
       .post("/api/auth/google")
-      .send({ neonToken: "dummy_jwt_token_1234", mode: "signup" });
+      .send({ neonToken: "dummy_jwt_token_1234", mode: "signup", restaurantSlug });
     assert.equal(signupRes.status, 202);
     assert.equal(signupRes.body.pendingApproval, true);
 
@@ -504,10 +504,11 @@ describe("QR-Based Smart Restaurant Ordering System — PRD Acceptance & Edge-Ca
 
     // Manager/Owner activates pending user -> Google login now succeeds
     const pendingUser = await prisma.user.findUniqueOrThrow({ where: { email: newGoogleEmail } });
-    await request(app)
+    const approveRes = await request(app)
       .patch(`/api/manager/staff/${pendingUser.id}`)
       .set("Authorization", `Bearer ${managerToken}`)
       .send({ isActive: true });
+    assert.equal(approveRes.status, 200);
 
     const afterApproval = await request(app)
       .post("/api/auth/google")
@@ -515,5 +516,82 @@ describe("QR-Based Smart Restaurant Ordering System — PRD Acceptance & Edge-Ca
     assert.equal(afterApproval.status, 200);
     assert.ok(afterApproval.body.token);
     assert.equal(afterApproval.body.user.role, "MANAGER");
+  });
+
+  it("KDS Security: PIN/password lock blocks /kds/tickets until unlocked and rotates on update", async () => {
+    // Enable KDS lock with PIN 4821
+    const lockOn = await request(app)
+      .patch("/api/manager/kds/security")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({ enabled: true, passcode: "4821" });
+    assert.equal(lockOn.status, 200);
+    assert.equal(lockOn.body.kdsLockEnabled, true);
+    assert.equal(lockOn.body.hasKdsPasscode, true);
+
+    // Accessing KDS tickets without x-kds-token returns 423 Locked
+    const blocked = await request(app)
+      .get("/api/manager/kds/tickets")
+      .set("Authorization", `Bearer ${managerToken}`);
+    assert.equal(blocked.status, 423);
+    assert.equal(blocked.body.locked, true);
+
+    // Wrong PIN returns 401
+    const wrongVerify = await request(app)
+      .post("/api/manager/kds/verify")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({ passcode: "0000" });
+    assert.equal(wrongVerify.status, 401);
+
+    // Correct PIN returns kdsToken -> unlocks /kds/tickets
+    const okVerify = await request(app)
+      .post("/api/manager/kds/verify")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({ passcode: "4821" });
+    assert.equal(okVerify.status, 200);
+    assert.ok(okVerify.body.kdsToken);
+
+    const unlockedRes = await request(app)
+      .get("/api/manager/kds/tickets")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .set("x-kds-token", okVerify.body.kdsToken);
+    assert.equal(unlockedRes.status, 200);
+    assert.ok(Array.isArray(unlockedRes.body.orders));
+
+    // Rotating passcode invalidates old kdsToken
+    const rotateRes = await request(app)
+      .patch("/api/manager/kds/security")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({ enabled: true, passcode: "9988" });
+    assert.equal(rotateRes.status, 200);
+
+    const staleAttempt = await request(app)
+      .get("/api/manager/kds/tickets")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .set("x-kds-token", okVerify.body.kdsToken);
+    assert.equal(staleAttempt.status, 423);
+  });
+
+  it("Registered Customers: customer QR login aggregates customer profile and order history", async () => {
+    const custLogin = await request(app)
+      .post(`/api/public/sessions/${sharedSessionId}/customer-login`)
+      .send({
+        tableToken: table7Token,
+        name: "Aarav Verma",
+        mobileNumber: "9876543210",
+        sameAsMobile: true,
+      });
+    assert.equal(custLogin.status, 200);
+
+    const custRes = await request(app)
+      .get("/api/manager/customers")
+      .set("Authorization", `Bearer ${managerToken}`);
+    assert.equal(custRes.status, 200);
+    assert.ok(Array.isArray(custRes.body.customers));
+    const aarav = custRes.body.customers.find((c: { name: string }) => c.name === "Aarav Verma");
+    assert.ok(aarav);
+    assert.equal(aarav.visitsCount, 1);
+    assert.ok(aarav.ordersCount >= 1);
+    assert.ok(aarav.sessions.length === 1);
+    assert.ok(aarav.sessions[0].orders.length >= 1);
   });
 });

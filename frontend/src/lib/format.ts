@@ -30,3 +30,12 @@ export function buildGoogleReviewUrl(placeId: string): string {
   if (!placeId) return "https://www.google.com/maps";
   return `https://search.google.com/local/writereview?placeid=${encodeURIComponent(placeId)}`;
 }
+
+export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}

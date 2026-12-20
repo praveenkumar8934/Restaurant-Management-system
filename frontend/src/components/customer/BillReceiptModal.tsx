@@ -16,7 +16,7 @@ import {
   Gift,
 } from "lucide-react";
 import { RestaurantInfo, TableSession } from "@/lib/types";
-import { buildGoogleReviewUrl, formatINR, formatTime } from "@/lib/format";
+import { buildGoogleReviewUrl, formatINR, formatTime, safeJsonParse } from "@/lib/format";
 
 interface BillReceiptModalProps {
   open: boolean;
@@ -297,10 +297,10 @@ export function BillReceiptModal({
           {/* Itemized Lines */}
           <div className="space-y-2 text-sm">
             {allItems.map((item) => {
-              const addOns = JSON.parse(item.addOnsJsonSnapshot || "[]") as Array<{
-                name: string;
-                price: number;
-              }>;
+              const addOns = safeJsonParse<Array<{ name: string; price: number }>>(
+                item.addOnsJsonSnapshot,
+                []
+              );
               return (
                 <div key={item.id} className="flex justify-between gap-2">
                   <div>

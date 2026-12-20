@@ -73,6 +73,7 @@ import { TablesQrTab } from "@/components/manager/TablesQrTab";
 import { ReportsTab } from "@/components/manager/ReportsTab";
 import { GpsGuardTab } from "@/components/manager/GpsGuardTab";
 import { KdsSecurityTab } from "@/components/manager/KdsSecurityTab";
+import { CustomersTab } from "@/components/manager/CustomersTab";
 import { StaffOrderModal } from "@/components/manager/StaffOrderModal";
 import {
   ColorMode,
@@ -99,6 +100,7 @@ type PortalTab =
   | "tables"
   | "gps"
   | "kds_lock"
+  | "customers"
   | "reports";
 
 type OverviewTab = "orders" | "floor" | "alerts" | "billing";
@@ -742,6 +744,7 @@ export default function ManagerPortalPage() {
     { id: "tables", label: "Tables & QR", icon: QrCode, visible: isOwnerOrManager },
     { id: "gps", label: "GPS Guard", icon: MapPin, visible: isOwnerOrManager },
     { id: "kds_lock", label: "KDS Lock", icon: Lock, visible: isOwnerOrManager },
+    { id: "customers", label: "Customers", icon: Users, visible: canReports },
     { id: "reports", label: "Reports", icon: Receipt, visible: canReports },
   ];
 
@@ -847,6 +850,10 @@ export default function ManagerPortalPage() {
     kds_lock: {
       title: "KDS PIN & Password Lock",
       subtitle: "Protect Kitchen Display (/kds) so unauthorized users cannot view or open kitchen tickets.",
+    },
+    customers: {
+      title: "Registered Customers & Order History",
+      subtitle: "Inspect registered dine-in guests, repeat visits, lifetime spend, and full dish history.",
     },
     reports: {
       title: "Shift Revenue & Export Reports",
@@ -2623,6 +2630,15 @@ export default function ManagerPortalPage() {
                         >
                           KDS Lock
                         </button>
+                        {canReports && (
+                          <button
+                            type="button"
+                            onClick={() => switchTab("customers")}
+                            className={`rounded-xl px-2.5 py-1.5 text-[11px] font-semibold ${s.ghostBtn}`}
+                          >
+                            Customers
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2678,6 +2694,12 @@ export default function ManagerPortalPage() {
                   mode={colorMode}
                   theme={theme}
                 />
+              </div>
+            )}
+
+            {tab === "customers" && canReports && (
+              <div className={`${s.pane} p-5 sm:p-6`}>
+                <CustomersTab token={token} mode={colorMode} theme={theme} />
               </div>
             )}
 

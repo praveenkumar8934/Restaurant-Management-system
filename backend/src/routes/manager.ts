@@ -1576,4 +1576,212 @@ router.patch(
   }
 );
 
+/**
+ * GET /api/manager/customers
+ * Returns all registered dine-in customers grouped by normalized phone number,
+ * along with their lifetime spend, visit count, favorite dishes, and complete order history.
+ */
+router.get(
+  "/customers",
+  requireRoles("OWNER", "MANAGER", "CASHIER"),
+  async (req, res) => {
+    const restaurantId = req.user!.restaurantId;
+
+    const sessions = await prisma.tableSession.findMany({
+      where: {
+        restaurantId,
+        OR: [
+          { customerLoggedInAt: { not: null } },
+          { customerPhone: { not: "" } },
+          { customerWhatsapp: { not: "" } },
+          { customerName: { not: "" } },
+        ],
+      },
+      include: {
+        table: true,
+        orders: {
+          include: { items: true },
+          orderBy: { createdAt: "desc" },
+        },
+        payments: {
+          orderBy: { createdAt: "desc" },
+        },
+        feedbacks: {
+          orderBy: { createdAt: "desc" },
+        },
+      },
+      orderBy: { startedAt: "desc" },
+      take: 500,
+    });
+
+    interface CustomerBucket {
+      customerKey: string;
+      name: string;
+      phone: string;
+      whatsapp: string;
+      firstVisitAt: string;
+      lastVisitAt: string;
+      visitsCount: number;
+      ordersCount: number;
+      totalSpent: number;
+      dishCounts: Map<string, number>;
+      sessions: Array<{
+        sessionId: string;
+        tableNumber: number | null;
+        tableName: string;
+        tableArea: string;
+        status: string;
+        startedAt: string;
+        endedAt: string | null;
+        subtotal: number;
+        taxAmount: number;
+        discountAmount: number;
+        appliedOfferCode: string;
+        total: number;
+        paymentMethod: string;
+        paymentStatus: string;
+        whatsappDispatchStatus: string;
+        rating: number | null;
+        orders: Array<{
+          id: string;
+          roundNumber: number;
+          status: string;
+          notes: string;
+          subtotal: number;
+          taxAmount: number;
+          createdAt: string;
+          items: Array<{
+            id: string;
+            itemName: string;
+            isVeg: boolean;
+            quantity: number;
+            variantName: string;
+            lineTotal: number;
+            note: string;
+          }>;
+        }>;
+      }>;
+    }
+
+    const grouped = new Map<string, CustomerBucket>();
+
+    for (const sess of sessions) {
+      const phoneDigits = (sess.customerPhone || sess.customerWhatsapp || "").replace(/\D/g, "");
+      const cleanName = (sess.customerName || "").trim();
+      if (!phoneDigits && !cleanName) continue;
+
+      const customerKey =
+        phoneDigits.length >= 10
+          ? phoneDigits.slice(-10)
+          : phoneDigits || `name:${cleanName.toLowerCase()}`;
+
+      const startedIso = sess.startedAt.toISOString();
+      const latestOrderTotal = sess.orders
+        .filter((o) => o.status !== "CANCELLED")
+        .reduce((sum, o) => sum + (o.subtotal || 0) + (o.taxAmount || 0), 0);
+      const sessionSpend = sess.total > 0 ? sess.total : latestOrderTotal;
+
+      let bucket = grouped.get(customerKey);
+      if (!bucket) {
+        bucket = {
+          customerKey,
+          name: cleanName || "Guest Customer",
+          phone: sess.customerPhone || "",
+          whatsapp: sess.customerWhatsapp || "",
+          firstVisitAt: startedIso,
+          lastVisitAt: startedIso,
+          visitsCount: 0,
+          ordersCount: 0,
+          totalSpent: 0,
+          dishCounts: new Map(),
+          sessions: [],
+        };
+        grouped.set(customerKey, bucket);
+      }
+
+      if (cleanName && bucket.name === "Guest Customer") bucket.name = cleanName;
+      if (sess.customerPhone && !bucket.phone) bucket.phone = sess.customerPhone;
+      if (sess.customerWhatsapp && !bucket.whatsapp) bucket.whatsapp = sess.customerWhatsapp;
+      if (startedIso < bucket.firstVisitAt) bucket.firstVisitAt = startedIso;
+      if (startedIso > bucket.lastVisitAt) bucket.lastVisitAt = startedIso;
+
+      bucket.visitsCount += 1;
+      bucket.totalSpent = Math.round((bucket.totalSpent + sessionSpend + Number.EPSILON) * 100) / 100;
+
+      for (const ord of sess.orders) {
+        if (ord.status !== "CANCELLED") {
+          bucket.ordersCount += 1;
+          for (const it of ord.items) {
+            bucket.dishCounts.set(
+              it.itemNameSnapshot,
+              (bucket.dishCounts.get(it.itemNameSnapshot) || 0) + it.quantity
+            );
+          }
+        }
+      }
+
+      const paidOrLatestPayment =
+        sess.payments.find((p) => p.status === "PAID") || sess.payments[0] || null;
+
+      bucket.sessions.push({
+        sessionId: sess.id,
+        tableNumber: sess.table?.number ?? null,
+        tableName: sess.table?.name || "",
+        tableArea: sess.table?.area || "",
+        status: sess.status,
+        startedAt: startedIso,
+        endedAt: sess.endedAt ? sess.endedAt.toISOString() : null,
+        subtotal: sess.subtotal,
+        taxAmount: sess.taxAmount,
+        discountAmount: sess.discountAmount,
+        appliedOfferCode: sess.appliedOfferCode,
+        total: sessionSpend,
+        paymentMethod: paidOrLatestPayment?.method || "",
+        paymentStatus: paidOrLatestPayment?.status || "",
+        whatsappDispatchStatus: sess.whatsappDispatchStatus,
+        rating: sess.feedbacks[0]?.rating ?? null,
+        orders: sess.orders.map((ord) => ({
+          id: ord.id,
+          roundNumber: ord.roundNumber,
+          status: ord.status,
+          notes: ord.notes,
+          subtotal: ord.subtotal,
+          taxAmount: ord.taxAmount,
+          createdAt: ord.createdAt.toISOString(),
+          items: ord.items.map((it) => ({
+            id: it.id,
+            itemName: it.itemNameSnapshot,
+            isVeg: it.isVegSnapshot,
+            quantity: it.quantity,
+            variantName: it.variantNameSnapshot,
+            lineTotal: it.lineTotal,
+            note: it.note,
+          })),
+        })),
+      });
+    }
+
+    const customers = Array.from(grouped.values())
+      .map((b) => ({
+        customerKey: b.customerKey,
+        name: b.name,
+        phone: b.phone,
+        whatsapp: b.whatsapp,
+        firstVisitAt: b.firstVisitAt,
+        lastVisitAt: b.lastVisitAt,
+        visitsCount: b.visitsCount,
+        ordersCount: b.ordersCount,
+        totalSpent: b.totalSpent,
+        favoriteDishes: Array.from(b.dishCounts.entries())
+          .sort((a, bCount) => bCount[1] - a[1])
+          .slice(0, 5)
+          .map(([name, count]) => ({ name, count })),
+        sessions: b.sessions,
+      }))
+      .sort((a, b) => new Date(b.lastVisitAt).getTime() - new Date(a.lastVisitAt).getTime());
+
+    return res.json({ customers });
+  }
+);
+
 export default router;

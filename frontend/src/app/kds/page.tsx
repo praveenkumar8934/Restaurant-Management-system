@@ -23,7 +23,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { apiFetch, SOCKET_URL } from "@/lib/api";
-import { formatElapsed, formatTime, getElapsedMinutes } from "@/lib/format";
+import { formatElapsed, formatTime, getElapsedMinutes, safeJsonParse } from "@/lib/format";
 import { playAlertChime } from "@/lib/sound";
 import { Order, RestaurantInfo, StaffUser } from "@/lib/types";
 import { VegMarker } from "@/components/customer/VegMarker";
@@ -106,10 +106,17 @@ export default function KitchenDisplayPage() {
       router.push("/manager/login");
       return;
     }
+    const parsedUser = safeJsonParse<StaffUser | null>(u, null);
+    if (!parsedUser) {
+      localStorage.removeItem("naveen_staff_token");
+      localStorage.removeItem("naveen_staff_user");
+      router.push("/manager/login");
+      return;
+    }
     const storedKds = sessionStorage.getItem(KDS_UNLOCK_STORAGE_KEY) || "";
     setToken(t);
     setKdsToken(storedKds);
-    setUser(JSON.parse(u) as StaffUser);
+    setUser(parsedUser);
     loadOrders(t, storedKds);
   }, [router, loadOrders]);
 
@@ -517,9 +524,10 @@ export default function KitchenDisplayPage() {
                   {/* Items */}
                   <div className="flex-1 p-4 space-y-2.5">
                     {order.items.map((item) => {
-                      const addOns = JSON.parse(item.addOnsJsonSnapshot || "[]") as Array<{
-                        name: string;
-                      }>;
+                      const addOns = safeJsonParse<Array<{ name: string }>>(
+                        item.addOnsJsonSnapshot,
+                        []
+                      );
                       return (
                         <div key={item.id} className="border-b border-slate-800 pb-2 last:border-0">
                           <div className="flex items-start gap-2">

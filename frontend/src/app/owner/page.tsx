@@ -67,6 +67,7 @@ import {
   TableSession,
 } from "@/lib/types";
 import { StaffSettingsTab } from "@/components/manager/StaffSettingsTab";
+import { CustomersTab } from "@/components/manager/CustomersTab";
 import { OwnerAuthGate } from "@/components/owner/OwnerAuthGate";
 import {
   AnimatedMetric,
@@ -84,7 +85,7 @@ if (typeof window !== "undefined") {
   gsap.registerPlugin(Flip);
 }
 
-type OwnerTab = "overview" | "finance" | "team" | "dishes" | "settings";
+type OwnerTab = "overview" | "finance" | "team" | "dishes" | "customers" | "settings";
 
 interface BootstrapData {
   restaurant: RestaurantInfo;
@@ -213,10 +214,11 @@ function OwnerDashboardInner() {
   const switchTab = useCallback(
     (nextTab: OwnerTab) => {
       if (nextTab === tab) return;
+      const isFlip = (t: OwnerTab) => t !== "settings" && t !== "customers";
       if (
         typeof window !== "undefined" &&
-        tab !== "settings" &&
-        nextTab !== "settings" &&
+        isFlip(tab) &&
+        isFlip(nextTab) &&
         !window.matchMedia("(prefers-reduced-motion: reduce)").matches
       ) {
         flipStateRef.current = Flip.getState("[data-flip-id]");
@@ -644,6 +646,15 @@ function OwnerDashboardInner() {
       },
     })),
     {
+      id: "nav-customers",
+      label: "Open Registered Customers",
+      hint: "Guest CRM & order history",
+      action: () => {
+        switchTab("customers");
+        setCommandOpen(false);
+      },
+    },
+    {
       id: "nav-settings",
       label: "Open Brand & Tax Settings",
       hint: "Restaurant configuration",
@@ -716,6 +727,10 @@ function OwnerDashboardInner() {
     dishes: {
       title: "Dishes & Menu",
       subtitle: `${data.menuItems.length} published dish(es) • stock, prep ETA & guest ratings`,
+    },
+    customers: {
+      title: "Registered Customers & Order History",
+      subtitle: "Track dine-in guest profiles, mobile/WhatsApp contacts, visits & complete dish history",
     },
     settings: {
       title: "Brand & Tax",
@@ -867,6 +882,24 @@ function OwnerDashboardInner() {
               </span>
               <ArrowUpRight className="h-3.5 w-3.5 opacity-60" />
             </Link>
+            <button
+              type="button"
+              onClick={() => switchTab("customers")}
+              className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                tab === "customers"
+                  ? theme.activeNavCls
+                  : `border-transparent ${s.mutedText} ${
+                      isLight
+                        ? "hover:bg-slate-200/60 hover:text-slate-950"
+                        : "hover:bg-white/[0.05] hover:text-white"
+                    }`
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <UserCheck className="h-4 w-4" />
+                <span>Customers</span>
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => switchTab("settings")}
@@ -1084,7 +1117,11 @@ function OwnerDashboardInner() {
 
           {/* Mobile Tab Strip */}
           <div className="mt-3 flex lg:hidden gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            {[...overviewNav, { id: "settings" as const, label: "Brand & Tax", icon: Settings }].map(
+            {[
+              ...overviewNav,
+              { id: "customers" as const, label: "Customers", icon: UserCheck },
+              { id: "settings" as const, label: "Brand & Tax", icon: Settings },
+            ].map(
               (item) => {
                 const Icon = item.icon;
                 const active = tab === item.id;
@@ -1114,7 +1151,11 @@ function OwnerDashboardInner() {
 
         {/* ================= GSAP FLIP MORPHING WORKSPACE ================= */}
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 space-y-4">
-          {tab === "settings" ? (
+          {tab === "customers" ? (
+            <div className={`${activePaneCls} p-5 sm:p-6`}>
+              <CustomersTab token={token} mode={colorMode} theme={theme} />
+            </div>
+          ) : tab === "settings" ? (
             <div className={`${activePaneCls} p-5 sm:p-6`}>
               <StaffSettingsTab
                 token={token}

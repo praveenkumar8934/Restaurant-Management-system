@@ -175,6 +175,7 @@ const googleAuthSchema = z.object({
   neonToken: z.string().min(10),
   mode: z.enum(["login", "signup", "setup"]).default("login"),
   restaurantName: z.string().min(2).max(100).optional(),
+  restaurantSlug: z.string().min(1).max(120).optional(),
 });
 
 /**
@@ -319,14 +320,15 @@ router.post("/google", authLoginLimiter, validateBody(googleAuthSchema), async (
 
   // Case 3: New user after restaurant exists
   if (body.mode === "signup") {
-    const restaurant =
-      (await prisma.restaurant.findFirst({
-        where: { users: { some: { role: "OWNER", isActive: true } } },
-        orderBy: { createdAt: "desc" },
-      })) ||
-      (await prisma.restaurant.findFirst({
-        orderBy: { createdAt: "desc" },
-      }));
+    const restaurant = body.restaurantSlug
+      ? await prisma.restaurant.findUnique({ where: { slug: body.restaurantSlug } })
+      : (await prisma.restaurant.findFirst({
+          where: { users: { some: { role: "OWNER", isActive: true } } },
+          orderBy: { createdAt: "desc" },
+        })) ||
+        (await prisma.restaurant.findFirst({
+          orderBy: { createdAt: "desc" },
+        }));
     if (!restaurant) {
       return res.status(404).json({ error: "Restaurant not initialized" });
     }
