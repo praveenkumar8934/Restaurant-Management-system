@@ -6,6 +6,7 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Gift,
   MessageCircle,
   Phone,
   Receipt,
@@ -14,6 +15,7 @@ import {
   ShoppingBag,
   Sparkles,
   Star,
+  Ticket,
   TrendingUp,
   UserCheck,
   Users,
@@ -76,6 +78,25 @@ export interface RegisteredCustomerSummary {
   visitsCount: number;
   ordersCount: number;
   totalSpent: number;
+  checkInsCount?: number;
+  totalCheckIns?: number;
+  eligibleToScratch?: boolean;
+  pendingNextDay?: boolean;
+  activeReward?: {
+    id: string;
+    wonItemName: string;
+    wonItemPrice: number;
+    status: string;
+  } | null;
+  redeemedRewardsCount?: number;
+  recentRewards?: Array<{
+    id: string;
+    wonItemName: string;
+    wonItemPrice: number;
+    status: string;
+    scratchedAt: string;
+    redeemedAt: string | null;
+  }>;
   favoriteDishes: Array<{ name: string; count: number }>;
   sessions: CustomerSessionHistory[];
 }
@@ -190,6 +211,8 @@ export function CustomersTab({ token, mode = "dark", theme }: CustomersTabProps)
       "WhatsApp Number",
       "Visits",
       "Orders",
+      "Check-Ins Cycle",
+      "Rewards Redeemed",
       "Total Spend (INR)",
       "First Visit",
       "Last Visit",
@@ -201,6 +224,8 @@ export function CustomersTab({ token, mode = "dark", theme }: CustomersTabProps)
       c.whatsapp,
       c.visitsCount,
       c.ordersCount,
+      `${c.checkInsCount ?? 0}/6`,
+      c.redeemedRewardsCount ?? 0,
       c.totalSpent,
       c.firstVisitAt,
       c.lastVisitAt,
@@ -443,13 +468,32 @@ export function CustomersTab({ token, mode = "dark", theme }: CustomersTabProps)
                     <span className={s.mutedText}>
                       Last visit: {formatShortDate(c.lastVisitAt)}
                     </span>
-                    {c.favoriteDishes[0] && (
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span
-                        className={`truncate max-w-[180px] rounded-full border px-2 py-0.5 text-[10px] font-bold ${t.badgeCls}`}
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                          c.activeReward || c.eligibleToScratch
+                            ? isLight
+                              ? "border-amber-300 bg-amber-50 text-amber-800"
+                              : "border-amber-400/40 bg-amber-500/20 text-amber-200"
+                            : isLight
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                            : "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
+                        }`}
                       >
-                        Top: {c.favoriteDishes[0].name}
+                        {c.activeReward
+                          ? `🎁 Won: ${c.activeReward.wonItemName}`
+                          : c.eligibleToScratch
+                          ? "✨ Card Unlocked"
+                          : `✓ ${c.checkInsCount ?? 0}/6 Check-Ins`}
                       </span>
-                    )}
+                      {c.favoriteDishes[0] && (
+                        <span
+                          className={`truncate max-w-[140px] rounded-full border px-2 py-0.5 text-[10px] font-bold ${t.badgeCls}`}
+                        >
+                          Top: {c.favoriteDishes[0].name}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </button>
               );
@@ -553,6 +597,80 @@ export function CustomersTab({ token, mode = "dark", theme }: CustomersTabProps)
                     {formatShortDate(selectedCustomer.lastVisitAt)}
                   </div>
                 </div>
+              </div>
+
+              {/* 6-Day Check-In & Scratch Rewards Status */}
+              <div
+                className={`rounded-2xl border p-3.5 space-y-2.5 ${
+                  isLight
+                    ? "border-amber-200 bg-amber-50/60"
+                    : "border-amber-400/25 bg-amber-500/10"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Ticket className="h-4 w-4 text-amber-500" />
+                    <span className={`text-xs font-extrabold ${s.headingText}`}>
+                      Check-In Club: {selectedCustomer.checkInsCount ?? 0} / 6 Days
+                    </span>
+                    <span className={`text-[11px] ${s.mutedText}`}>
+                      ({selectedCustomer.totalCheckIns ?? 0} lifetime check-ins •{" "}
+                      {selectedCustomer.redeemedRewardsCount ?? 0} free prizes claimed)
+                    </span>
+                  </div>
+                  {selectedCustomer.activeReward ? (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                        isLight
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-emerald-500/20 text-emerald-200"
+                      }`}
+                    >
+                      <Gift className="h-3 w-3" />
+                      Active Won Dish: {selectedCustomer.activeReward.wonItemName} (Unclaimed)
+                    </span>
+                  ) : selectedCustomer.eligibleToScratch ? (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                        isLight
+                          ? "bg-amber-200 text-amber-900"
+                          : "bg-amber-400/25 text-amber-200"
+                      }`}
+                    >
+                      ✨ Scratch Card Ready on Next Scan
+                    </span>
+                  ) : selectedCustomer.pendingNextDay ? (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                        isLight ? "bg-sky-100 text-sky-800" : "bg-cyan-500/20 text-cyan-200"
+                      }`}
+                    >
+                      6/6 Done • Card Unlocks Tomorrow
+                    </span>
+                  ) : null}
+                </div>
+
+                {selectedCustomer.recentRewards && selectedCustomer.recentRewards.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {selectedCustomer.recentRewards.map((rw) => (
+                      <span
+                        key={rw.id}
+                        className={`rounded-lg border px-2 py-0.5 text-[10px] font-semibold ${
+                          rw.status === "REDEEMED"
+                            ? isLight
+                              ? "border-emerald-200 bg-white text-emerald-700"
+                              : "border-emerald-400/30 bg-black/25 text-emerald-300"
+                            : isLight
+                            ? "border-amber-300 bg-white text-amber-800"
+                            : "border-amber-400/35 bg-black/25 text-amber-200"
+                        }`}
+                      >
+                        🎁 {rw.wonItemName} (₹{Math.round(rw.wonItemPrice)}) •{" "}
+                        {rw.status === "REDEEMED" ? "Claimed Free" : "Ready"}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {selectedCustomer.favoriteDishes.length > 0 && (

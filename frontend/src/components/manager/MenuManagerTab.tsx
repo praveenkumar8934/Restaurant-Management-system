@@ -58,6 +58,13 @@ export function MenuManagerTab({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [bannerError, setBannerError] = useState("");
+  const [availOverrides, setAvailOverrides] = useState<Record<string, boolean>>({});
+  const [deletedIds, setDeletedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    setAvailOverrides({});
+    setDeletedIds([]);
+  }, [menuItems]);
 
   useEffect(() => {
     if (!categoryId && categories[0]?.id) {
@@ -124,14 +131,23 @@ export function MenuManagerTab({
 
   const toggleAvailability = async (item: MenuItem) => {
     setBannerError("");
+    const currentAvail =
+      availOverrides[item.id] !== undefined ? availOverrides[item.id] : item.isAvailable;
+    const nextAvail = !currentAvail;
+    setAvailOverrides((prev) => ({ ...prev, [item.id]: nextAvail }));
     try {
       await apiFetch(`/api/manager/menu-items/${item.id}/availability`, {
         method: "PATCH",
         token,
-        body: JSON.stringify({ isAvailable: !item.isAvailable }),
+        body: JSON.stringify({ isAvailable: nextAvail }),
       });
-      await onReload();
+      void onReload();
     } catch (err: unknown) {
+      setAvailOverrides((prev) => {
+        const copy = { ...prev };
+        delete copy[item.id];
+        return copy;
+      });
       setBannerError(err instanceof Error ? err.message : "Could not update availability");
     }
   };
@@ -214,10 +230,12 @@ export function MenuManagerTab({
 
   const handleDelete = async (itemId: string) => {
     setBannerError("");
+    setDeletedIds((prev) => [...prev, itemId]);
     try {
       await apiFetch(`/api/manager/menu-items/${itemId}`, { method: "DELETE", token });
-      await onReload();
+      void onReload();
     } catch (err: unknown) {
+      setDeletedIds((prev) => prev.filter((id) => id !== itemId));
       setBannerError(err instanceof Error ? err.message : "Could not delete item");
     }
   };
@@ -651,7 +669,13 @@ export function MenuManagerTab({
         </div>
       ) : (
         categories.map((cat) => {
-          const catItems = menuItems.filter((i) => i.categoryId === cat.id);
+          const catItems = menuItems
+            .filter((i) => i.categoryId === cat.id && !deletedIds.includes(i.id))
+            .map((i) =>
+              availOverrides[i.id] !== undefined
+                ? { ...i, isAvailable: availOverrides[i.id] }
+                : i
+            );
           return (
             <div key={cat.id} className="space-y-3">
               <div className={`flex items-center justify-between border-b pb-2 ${s.divider}`}>

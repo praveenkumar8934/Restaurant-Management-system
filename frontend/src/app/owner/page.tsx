@@ -237,11 +237,9 @@ function OwnerDashboardInner() {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
     Flip.from(state, {
-      duration: 0.62,
-      ease: "power3.inOut",
-      stagger: 0.025,
+      duration: 0.18,
+      ease: "power2.out",
       scale: true,
-      nested: true,
       prune: true,
       onComplete: () => {
         gsap.set("[data-flip-id]", { clearProps: "transform" });
@@ -346,25 +344,34 @@ function OwnerDashboardInner() {
     });
     socket.on("disconnect", () => setConnected(false));
 
+    let refreshTimer: number | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        loadAllOwnerData(token, reportDays).catch(() => {});
+      }, 220);
+    };
+
     socket.on("order:new", (order: Order) => {
       if (soundEnabled) playAlertChime("order");
       showToast(`New order received • Table ${order.table?.number || ""}`);
-      loadAllOwnerData(token, reportDays).catch(() => {});
+      scheduleRefresh();
     });
-    socket.on("order:updated", () => loadAllOwnerData(token, reportDays).catch(() => {}));
+    socket.on("order:updated", scheduleRefresh);
     socket.on("alert:new", (alert: ServiceRequest) => {
       if (soundEnabled) playAlertChime("waiter");
       showToast(`${alert.type.replace(/_/g, " ")} • Table ${alert.table?.number || ""}`);
-      loadAllOwnerData(token, reportDays).catch(() => {});
+      scheduleRefresh();
     });
-    socket.on("alert:updated", () => loadAllOwnerData(token, reportDays).catch(() => {}));
-    socket.on("table:updated", () => loadAllOwnerData(token, reportDays).catch(() => {}));
+    socket.on("alert:updated", scheduleRefresh);
+    socket.on("table:updated", scheduleRefresh);
     socket.on("staff:updated", (payload?: { type?: string; name?: string }) => {
       if (payload?.type === "SIGNUP_PENDING") {
         if (soundEnabled) playAlertChime("waiter");
         showToast(`New Google Manager request: ${payload.name || "Staff"}`);
       }
-      loadAllOwnerData(token, reportDays).catch(() => {});
+      scheduleRefresh();
     });
 
     const poll = setInterval(() => {
@@ -373,17 +380,18 @@ function OwnerDashboardInner() {
 
     return () => {
       clearInterval(poll);
+      if (refreshTimer) window.clearTimeout(refreshTimer);
       socket.disconnect();
     };
   }, [token, user, soundEnabled, reportDays, loadAllOwnerData, showToast]);
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     localStorage.removeItem("naveen_staff_token");
     localStorage.removeItem("naveen_staff_user");
     const neonUrl = process.env.NEXT_PUBLIC_NEON_AUTH_URL;
     if (neonUrl) {
       try {
-        createAuthClient(neonUrl).signOut().catch(() => {});
+        await createAuthClient(neonUrl).signOut();
       } catch {
         // ignore
       }
@@ -395,22 +403,37 @@ function OwnerDashboardInner() {
   };
 
   const handleAlertAction = async (alertId: string, status: "ACKNOWLEDGED" | "RESOLVED") => {
+    setData((prev) =>
+      prev
+        ? { ...prev, alerts: prev.alerts.map((a) => (a.id === alertId ? { ...a, status } : a)) }
+        : prev
+    );
+    showToast(`Alert ${status.toLowerCase()}`);
     await apiFetch(`/api/manager/alerts/${alertId}`, {
       method: "PATCH",
       token,
       body: JSON.stringify({ status }),
     });
-    await loadAllOwnerData(token, reportDays);
-    showToast(`Alert ${status.toLowerCase()}`);
+    loadAllOwnerData(token, reportDays).catch(() => {});
   };
 
   const handleMarkCashPaid = async (sessionId: string) => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            activeSessions: prev.activeSessions.map((sess) =>
+              sess.id === sessionId ? { ...sess, status: "PAID" } : sess
+            ),
+          }
+        : prev
+    );
+    showToast("Session marked PAID (Cash)");
     await apiFetch(`/api/manager/sessions/${sessionId}/mark-cash-paid`, {
       method: "POST",
       token,
     });
-    await loadAllOwnerData(token, reportDays);
-    showToast("Session marked PAID (Cash)");
+    loadAllOwnerData(token, reportDays).catch(() => {});
   };
 
   const handleApplyDiscount = async (e: React.FormEvent) => {
@@ -766,7 +789,7 @@ function OwnerDashboardInner() {
       </div>
 
       {/* Left Frosted Glass Sidebar (Desktop) */}
-      <aside className={`relative z-20 hidden lg:flex w-60 shrink-0 flex-col justify-between p-4 ${s.sidebar}`}>
+      <aside className={`relative z-20 hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:overflow-y-auto w-60 shrink-0 flex-col justify-between p-4 ${s.sidebar}`}>
         <div className="space-y-5">
           {/* Brand Header */}
           <div className="flex items-center justify-between gap-2 px-1 pt-1">
@@ -922,35 +945,38 @@ function OwnerDashboardInner() {
         </div>
 
         {/* Footer Owner Identity */}
-        <div className={`space-y-2 border-t pt-3 ${s.divider}`}>
-          <div className={`${s.tile} flex items-center gap-2.5 px-2.5 py-2`}>
-            <div
-              className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${theme.accentGradient} text-xs font-extrabold text-white`}
+        <div className={`border-t pt-3 ${s.divider}`}>
+          <div className={`${s.tile} flex items-center justify-between gap-2 px-2.5 py-2.5`}>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${theme.accentGradient} text-xs font-extrabold text-white`}
+              >
+                {user.name.slice(0, 2).toUpperCase()}
+                <span
+                  className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 bg-emerald-400 ${
+                    isLight ? "border-white" : "border-[#060914]"
+                  }`}
+                />
+              </div>
+              <div className="min-w-0">
+                <div className={`truncate text-xs font-bold ${s.headingText}`}>{user.name}</div>
+                <div className={`truncate text-[10px] ${s.mutedText}`}>Owner • {user.role}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Sign out"
+              aria-label="Logout"
+              className={`shrink-0 rounded-lg p-1.5 transition ${
+                isLight
+                  ? "text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+                  : "text-slate-300 hover:bg-rose-500/15 hover:text-rose-200"
+              }`}
             >
-              {user.name.slice(0, 2).toUpperCase()}
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 bg-emerald-400 ${
-                  isLight ? "border-white" : "border-[#060914]"
-                }`}
-              />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className={`truncate text-xs font-bold ${s.headingText}`}>{user.name}</div>
-              <div className={`truncate text-[10px] ${s.mutedText}`}>Owner • {user.role}</div>
-            </div>
+              <LogOut className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition ${
-              isLight
-                ? "text-slate-600 hover:bg-rose-50 hover:text-rose-700"
-                : "text-slate-400 hover:bg-rose-500/10 hover:text-rose-300"
-            }`}
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Sign Out</span>
-          </button>
         </div>
       </aside>
 

@@ -217,3 +217,33 @@ export interface CartEntry {
   addOns: MenuAddOn[];
   note: string;
 }
+
+export interface LoyaltyReward {
+  id: string;
+  wonMenuItemId: string | null;
+  wonItemName: string;
+  wonItemPrice: number;
+  wonItemImageUrl: string;
+  wonItemIsVeg: boolean;
+  status: string;
+  unlockedAfterDate: string;
+  scratchedAt: string;
+  redeemedAt: string | null;
+}
+
+export interface LoyaltyStatus {
+  enabled?: boolean;
+  nextDayOnly?: boolean;
+  customerKey: string;
+  checkInsCount: number;
+  totalCheckIns: number;
+  targetCount: number;
+  checkInDates: string[];
+  hasCheckedInToday: boolean;
+  todayKey: string;
+  sixthCheckInDate: string | null;
+  pendingNextDay: boolean;
+  eligibleToScratch: boolean;
+  activeReward: LoyaltyReward | null;
+  redeemedCount: number;
+}

@@ -58,8 +58,13 @@ export function buildTableMenuUrl(
   return `${base}/t/${restaurantSlugOrId}/${qrToken}`;
 }
 
+const qrDataUrlCache = new Map<string, string>();
+
 export async function generateQrDataUrl(url: string): Promise<string> {
-  return QRCode.toDataURL(url, {
+  const hit = qrDataUrlCache.get(url);
+  if (hit) return hit;
+
+  const dataUrl = await QRCode.toDataURL(url, {
     width: 480,
     margin: 2,
     color: {
@@ -68,6 +73,11 @@ export async function generateQrDataUrl(url: string): Promise<string> {
     },
     errorCorrectionLevel: "M",
   });
+  if (qrDataUrlCache.size > 500) {
+    qrDataUrlCache.clear();
+  }
+  qrDataUrlCache.set(url, dataUrl);
+  return dataUrl;
 }
 
 export async function generateQrPngBuffer(url: string): Promise<Buffer> {

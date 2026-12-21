@@ -215,15 +215,31 @@ export default function KitchenDisplayPage() {
     status: string,
     estimatedPrepMinutes?: number
   ) => {
-    const res = await apiFetch<{ order: Order }>(`/api/manager/orders/${orderId}/status`, {
-      method: "PATCH",
-      token,
-      body: JSON.stringify({
-        status,
-        ...(estimatedPrepMinutes !== undefined ? { estimatedPrepMinutes } : {}),
-      }),
-    });
-    setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+    const prevOrders = orders;
+    setOrders((curr) =>
+      curr.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: status as Order["status"],
+              ...(estimatedPrepMinutes !== undefined ? { estimatedPrepMinutes } : {}),
+            }
+          : o
+      )
+    );
+    try {
+      const res = await apiFetch<{ order: Order }>(`/api/manager/orders/${orderId}/status`, {
+        method: "PATCH",
+        token,
+        body: JSON.stringify({
+          status,
+          ...(estimatedPrepMinutes !== undefined ? { estimatedPrepMinutes } : {}),
+        }),
+      });
+      setOrders((curr) => curr.map((o) => (o.id === orderId ? res.order : o)));
+    } catch {
+      setOrders(prevOrders);
+    }
   };
 
   if (loading) {

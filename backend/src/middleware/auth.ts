@@ -30,6 +30,20 @@ export function signStaffToken(user: AuthUser): string {
   });
 }
 
+const AUTH_CACHE_TTL_MS = 15_000;
+const authUserCache = new Map<
+  string,
+  { user: AuthUser & { isActive: boolean }; expiresAt: number }
+>();
+
+export function invalidateAuthUserCache(userId?: string): void {
+  if (userId) {
+    authUserCache.delete(userId);
+  } else {
+    authUserCache.clear();
+  }
+}
+
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) {
@@ -41,30 +55,50 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       algorithms: ["HS256"],
     }) as AuthUser;
 
-    // Verify staff account is still active in DB (immediately revokes deactivated accounts)
-    const dbUser = await prisma.user.findUnique({
-      where: { id: decoded.userId },
-      select: {
-        id: true,
-        restaurantId: true,
-        name: true,
-        email: true,
-        role: true,
-        assignedArea: true,
-        isActive: true,
-      },
-    });
+    const now = Date.now();
+    const cached = authUserCache.get(decoded.userId);
+    let dbUser: (AuthUser & { isActive: boolean }) | null = null;
+
+    if (cached && cached.expiresAt > now) {
+      dbUser = cached.user;
+    } else {
+      // Verify staff account is still active in DB (immediately revokes deactivated accounts)
+      const row = await prisma.user.findUnique({
+        where: { id: decoded.userId },
+        select: {
+          id: true,
+          restaurantId: true,
+          name: true,
+          email: true,
+          role: true,
+          assignedArea: true,
+          isActive: true,
+        },
+      });
+      if (row) {
+        dbUser = {
+          userId: row.id,
+          restaurantId: row.restaurantId,
+          name: row.name,
+          email: row.email,
+          role: row.role as StaffRole,
+          assignedArea: row.assignedArea,
+          isActive: row.isActive,
+        };
+        authUserCache.set(decoded.userId, { user: dbUser, expiresAt: now + AUTH_CACHE_TTL_MS });
+      }
+    }
 
     if (!dbUser || !dbUser.isActive) {
       return res.status(401).json({ error: "Account disabled or not found" });
     }
 
     req.user = {
-      userId: dbUser.id,
+      userId: dbUser.userId,
       restaurantId: dbUser.restaurantId,
       name: dbUser.name,
       email: dbUser.email,
-      role: dbUser.role as StaffRole,
+      role: dbUser.role,
       assignedArea: dbUser.assignedArea,
     };
     return next();

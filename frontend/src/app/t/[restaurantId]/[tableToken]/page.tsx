@@ -36,11 +36,15 @@ import {
   MessageCircle,
   User,
   CheckCircle2,
+  Award,
+  Ticket,
 } from "lucide-react";
 import { apiFetch, resolveImageUrl, SOCKET_URL } from "@/lib/api";
 import { buildGoogleReviewUrl, formatINR } from "@/lib/format";
 import {
   CartEntry,
+  LoyaltyReward,
+  LoyaltyStatus,
   MemberOffer,
   MenuAddOn,
   MenuCategory,
@@ -57,6 +61,7 @@ import { ServiceMenuModal } from "@/components/customer/ServiceMenuModal";
 import { CartAndOrdersModal } from "@/components/customer/CartAndOrdersModal";
 import { BillReceiptModal } from "@/components/customer/BillReceiptModal";
 import { CustomerLoginModal } from "@/components/customer/CustomerLoginModal";
+import { ScratchCardModal } from "@/components/customer/ScratchCardModal";
 
 interface BootstrapResponse {
   restaurant: RestaurantInfo;
@@ -131,6 +136,10 @@ export default function CustomerTableMenuPage() {
   const [cartInitialTab, setCartInitialTab] = useState<"cart" | "orders">("cart");
   const [billModalOpen, setBillModalOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [loyalty, setLoyalty] = useState<LoyaltyStatus | null>(null);
+  const [scratchModalOpen, setScratchModalOpen] = useState(false);
+  const autoOpenedScratchRef = useRef<string>("");
+  const autoLoginAttemptedRef = useRef<string>("");
   const [gpsCheckState, setGpsCheckState] = useState<"idle" | "checking" | "verified" | "error">("idle");
   const [gpsCheckMessage, setGpsCheckMessage] = useState("");
   const [toast, setToast] = useState("");
@@ -142,6 +151,45 @@ export default function CustomerTableMenuPage() {
   }, []);
 
   const storageKey = `naveen_session_${tableToken}`;
+  const customerProfileKey = `qr_dine_customer_${restaurantId}`;
+
+  const maybeAutoOpenScratch = useCallback(
+    (nextLoyalty: LoyaltyStatus | null, sessId: string, sessStatus: string) => {
+      if (!nextLoyalty || sessStatus === "PAID" || sessStatus === "CLOSED") return;
+      if (nextLoyalty.eligibleToScratch || nextLoyalty.activeReward) {
+        if (autoOpenedScratchRef.current !== sessId) {
+          autoOpenedScratchRef.current = sessId;
+          setScratchModalOpen(true);
+        }
+      }
+    },
+    []
+  );
+
+  const loadLoyaltyStatus = useCallback(
+    async (sessId: string, sessStatus: string, phone?: string) => {
+      if (!phone) {
+        setLoyalty(null);
+        return;
+      }
+      try {
+        const qs = new URLSearchParams({
+          restaurantSlug: restaurantId,
+          tableToken,
+          sessionId: sessId,
+          phone,
+        });
+        const res = await apiFetch<{ loyalty: LoyaltyStatus | null }>(
+          `/api/public/loyalty/status?${qs.toString()}`
+        );
+        setLoyalty(res.loyalty);
+        maybeAutoOpenScratch(res.loyalty, sessId, sessStatus);
+      } catch {
+        // non-blocking
+      }
+    },
+    [restaurantId, tableToken, maybeAutoOpenScratch]
+  );
 
   const loadBootstrap = useCallback(
     async (opts?: { forceNew?: boolean }) => {
@@ -163,6 +211,58 @@ export default function CustomerTableMenuPage() {
         setItems(data.items);
         localStorage.setItem(storageKey, data.session.id);
 
+        if (data.session.customerPhone) {
+          void loadLoyaltyStatus(
+            data.session.id,
+            data.session.status,
+            data.session.customerPhone
+          );
+        } else if (
+          data.session.status === "OPEN" &&
+          autoLoginAttemptedRef.current !== data.session.id
+        ) {
+          try {
+            const rawSaved = localStorage.getItem(customerProfileKey);
+            if (rawSaved) {
+              const savedProfile = JSON.parse(rawSaved) as {
+                name?: string;
+                mobileNumber?: string;
+                whatsappNumber?: string;
+                sameAsMobile?: boolean;
+              };
+              if (savedProfile?.name && savedProfile?.mobileNumber) {
+                autoLoginAttemptedRef.current = data.session.id;
+                const loginRes = await apiFetch<{
+                  session: TableSession;
+                  offers?: MemberOffer[];
+                  loyalty?: LoyaltyStatus | null;
+                }>(`/api/public/sessions/${data.session.id}/customer-login`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    tableToken,
+                    name: savedProfile.name,
+                    mobileNumber: savedProfile.mobileNumber,
+                    whatsappNumber: savedProfile.whatsappNumber || savedProfile.mobileNumber,
+                    sameAsMobile: savedProfile.sameAsMobile ?? true,
+                  }),
+                });
+                setSession(loginRes.session);
+                if (loginRes.offers) setOffers(loginRes.offers);
+                if (loginRes.loyalty !== undefined) {
+                  setLoyalty(loginRes.loyalty);
+                  maybeAutoOpenScratch(
+                    loginRes.loyalty,
+                    loginRes.session.id,
+                    loginRes.session.status
+                  );
+                }
+              }
+            }
+          } catch {
+            // ignore saved profile errors
+          }
+        }
+
         if (data.session.status === "PAID" || searchParams.get("payment") === "done") {
           setBillModalOpen(true);
         }
@@ -173,7 +273,15 @@ export default function CustomerTableMenuPage() {
         setLoading(false);
       }
     },
-    [restaurantId, tableToken, searchParams, storageKey]
+    [
+      restaurantId,
+      tableToken,
+      searchParams,
+      storageKey,
+      customerProfileKey,
+      loadLoyaltyStatus,
+      maybeAutoOpenScratch,
+    ]
   );
 
   // Register PWA Service Worker
@@ -223,7 +331,13 @@ export default function CustomerTableMenuPage() {
 
     socket.on("order:updated", (updatedOrder: Order) => {
       if (updatedOrder?.sessionId === session.id) {
-        loadBootstrap();
+        apiFetch<{ session: TableSession }>(
+          `/api/public/sessions/${session.id}?tableToken=${encodeURIComponent(tableToken)}`
+        )
+          .then((res) => {
+            if (res.session) setSession(res.session);
+          })
+          .catch(() => {});
         if (updatedOrder.status === "READY") {
           showToast(`Round #${updatedOrder.roundNumber} is READY and coming to your table!`);
         }
@@ -390,7 +504,13 @@ export default function CustomerTableMenuPage() {
 
     try {
       setUnavailableWarning([]);
-      const res = await apiFetch<{ order: Order; session: TableSession; deduplicated: boolean }>(
+      const res = await apiFetch<{
+        order: Order;
+        session: TableSession;
+        deduplicated: boolean;
+        loyalty?: LoyaltyStatus | null;
+        newCheckInRecorded?: boolean;
+      }>(
         `/api/public/sessions/${session.id}/orders`,
         {
           method: "POST",
@@ -414,7 +534,18 @@ export default function CustomerTableMenuPage() {
       setSession(res.session);
       setCart([]);
       cartIdempotencyRef.current = "";
-      showToast(`Order Round #${res.order.roundNumber} sent to Kitchen!`);
+      if (res.loyalty !== undefined) {
+        setLoyalty(res.loyalty);
+      }
+      if (res.newCheckInRecorded && res.loyalty) {
+        showToast(
+          lang === "hi"
+            ? `चेक-इन दर्ज (${res.loyalty.checkInsCount}/6)! कल स्क्रैच कार्ड के लिए जारी रखें`
+            : `Order sent! Check-In #${res.loyalty.checkInsCount}/6 marked for today!`
+        );
+      } else {
+        showToast(`Order Round #${res.order.roundNumber} sent to Kitchen!`);
+      }
     } catch (err: unknown) {
       const apiErr = err as Error & {
         status?: number;
@@ -439,6 +570,70 @@ export default function CustomerTableMenuPage() {
     );
     setSession(res.session);
     showToast("Order cancelled");
+  };
+
+  const handleScratchCard = async (): Promise<LoyaltyReward> => {
+    if (!session) throw new Error("No active session");
+    const res = await apiFetch<{
+      reward: LoyaltyReward;
+      alreadyScratched: boolean;
+      loyalty: LoyaltyStatus | null;
+    }>("/api/public/loyalty/scratch", {
+      method: "POST",
+      body: JSON.stringify({
+        restaurantSlug: restaurantId,
+        tableToken,
+        sessionId: session.id,
+        phone: session.customerPhone || session.customerWhatsapp,
+        customerName: session.customerName,
+      }),
+    });
+    if (res.loyalty !== undefined) setLoyalty(res.loyalty);
+    return res.reward;
+  };
+
+  const handleClaimFreeReward = async (rewardId: string) => {
+    if (!session) return;
+    let locationPayload: { latitude: number; longitude: number; accuracy: number } | undefined;
+    if (restaurant?.gpsGuardEnabled) {
+      locationPayload = (await verifyGuestLocation()) || undefined;
+    }
+
+    let pinCode: string | undefined;
+    if (restaurant?.requireSessionPin) {
+      const entered = window.prompt("Enter 4-digit Table PIN to send your FREE reward to Kitchen:");
+      if (!entered) return;
+      pinCode = entered.trim();
+    }
+
+    const idempotencyKey =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? `rwd_${crypto.randomUUID()}`
+        : `rwd_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+    const res = await apiFetch<{
+      order: Order;
+      session: TableSession;
+      loyalty?: LoyaltyStatus | null;
+    }>(`/api/public/sessions/${session.id}/orders`, {
+      method: "POST",
+      body: JSON.stringify({
+        tableToken,
+        idempotencyKey,
+        sessionPin: pinCode,
+        rewardId,
+        notes: "Scratch Card Free Reward Claim",
+        location: locationPayload,
+        items: [],
+      }),
+    });
+    setSession(res.session);
+    if (res.loyalty !== undefined) setLoyalty(res.loyalty);
+    showToast(
+      lang === "hi"
+        ? "बधाई हो! आपका मुफ़्त रिवॉर्ड ऑर्डर किचन को भेज दिया गया है!"
+        : `Free Reward Order Round #${res.order.roundNumber} sent to Kitchen!`
+    );
   };
 
   const reorderRound = (order: Order) => {
@@ -940,6 +1135,88 @@ export default function CustomerTableMenuPage() {
                 {lang === "hi" ? "नंबर बदलें" : "Edit Details"}
               </button>
             </div>
+
+            {/* Daily Check-In & Scratch Card Tracker */}
+            {loyalty && (loyalty.enabled !== false || Boolean(loyalty.activeReward)) && (
+              <div className="rounded-xl border border-amber-200 bg-white/90 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-amber-500 text-white">
+                      <Award className="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <div className="text-xs font-extrabold text-stone-900">
+                        {lang === "hi"
+                          ? `दैनिक चेक-इन इनाम (${loyalty.checkInsCount}/${loyalty.targetCount})`
+                          : `${loyalty.targetCount}-Day Check-In Club (${loyalty.checkInsCount}/${loyalty.targetCount})`}
+                      </div>
+                      <p className="text-[11px] text-stone-500">
+                        {loyalty.activeReward
+                          ? lang === "hi"
+                            ? `आपने ${loyalty.activeReward.wonItemName} मुफ़्त जीता है!`
+                            : `Won FREE ${loyalty.activeReward.wonItemName}! Claim on today's order.`
+                          : loyalty.eligibleToScratch
+                          ? lang === "hi"
+                            ? "6 चेक-इन पूरे! आपका स्क्रैच कार्ड खुल गया है!"
+                            : "6 check-ins done! Your Scratch Card is ready to scratch!"
+                          : loyalty.pendingNextDay
+                          ? lang === "hi"
+                            ? "6/6 पूरे! कल स्कैन करते ही स्क्रैच कार्ड खुलेगा।"
+                            : "6/6 Complete! Scan tomorrow to unlock your Scratch Card."
+                          : lang === "hi"
+                          ? `मुफ़्त स्क्रैच कार्ड के लिए ${loyalty.targetCount - loyalty.checkInsCount} और दिन ऑर्डर करें।`
+                          : `Login & order on ${loyalty.targetCount - loyalty.checkInsCount} more day${
+                              loyalty.targetCount - loyalty.checkInsCount === 1 ? "" : "s"
+                            } for a FREE Scratch Card!`}
+                      </p>
+                    </div>
+                  </div>
+
+                  {(loyalty.eligibleToScratch || loyalty.activeReward) && (
+                    <button
+                      type="button"
+                      onClick={() => setScratchModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-sm hover:from-amber-600 hover:to-orange-700 transition"
+                    >
+                      <Ticket className="h-3.5 w-3.5" />
+                      {loyalty.activeReward
+                        ? lang === "hi"
+                          ? "मुफ़्त डिश क्लेम करें"
+                          : "Claim Free Dish (₹0)"
+                        : lang === "hi"
+                        ? "स्क्रैच कार्ड खोलें"
+                        : "Open Scratch Card"}
+                    </button>
+                  )}
+                </div>
+
+                {/* 6 Check-In Stamp Circles */}
+                <div className="grid grid-cols-6 gap-1.5">
+                  {Array.from({ length: loyalty.targetCount }, (_, idx) => {
+                    const completed = idx < loyalty.checkInsCount;
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] font-bold transition ${
+                          completed
+                            ? "border-emerald-500 bg-emerald-50 text-emerald-700"
+                            : "border-dashed border-stone-200 bg-stone-50 text-stone-400"
+                        }`}
+                      >
+                        {completed ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <span>#{idx + 1}</span>
+                        )}
+                        <span className="mt-0.5 text-[9px]">
+                          {completed ? (lang === "hi" ? "चेक-इन" : "Done") : `Day ${idx + 1}`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {offers.length > 0 && (
               <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -1474,7 +1751,12 @@ export default function CustomerTableMenuPage() {
         initialWhatsapp={session.customerWhatsapp || ""}
         isAlreadyLoggedIn={Boolean(session.customerPhone)}
         onSubmit={async (payload) => {
-          const res = await apiFetch<{ session: TableSession; offers?: MemberOffer[] }>(
+          const res = await apiFetch<{
+            session: TableSession;
+            offers?: MemberOffer[];
+            loyalty?: LoyaltyStatus | null;
+            newCheckInRecorded?: boolean;
+          }>(
             `/api/public/sessions/${session.id}/customer-login`,
             {
               method: "POST",
@@ -1484,14 +1766,37 @@ export default function CustomerTableMenuPage() {
               }),
             }
           );
+          try {
+            localStorage.setItem(customerProfileKey, JSON.stringify(payload));
+          } catch {
+            // ignore storage errors
+          }
           setSession(res.session);
           if (res.offers) setOffers(res.offers);
+          if (res.loyalty !== undefined) {
+            setLoyalty(res.loyalty);
+            maybeAutoOpenScratch(res.loyalty, res.session.id, res.session.status);
+          }
           showToast(
-            lang === "hi"
+            res.newCheckInRecorded && res.loyalty
+              ? lang === "hi"
+                ? `स्वागत है ${res.session.customerName}! चेक-इन #${res.loyalty.checkInsCount}/6 दर्ज हुआ`
+                : `Welcome ${res.session.customerName}! Check-In #${res.loyalty.checkInsCount}/6 recorded!`
+              : lang === "hi"
               ? `स्वागत है ${res.session.customerName}! विशेष ऑफ़र अनलॉक हो गए हैं`
               : `Welcome ${res.session.customerName}! Exclusive offers unlocked!`
           );
         }}
+      />
+
+      <ScratchCardModal
+        open={scratchModalOpen}
+        onClose={() => setScratchModalOpen(false)}
+        lang={lang}
+        customerName={session.customerName}
+        reward={loyalty?.activeReward || null}
+        onScratchCard={handleScratchCard}
+        onClaimReward={handleClaimFreeReward}
       />
     </div>
   );

@@ -6,7 +6,11 @@ import bcrypt from "bcryptjs";
 import multer from "multer";
 import { z } from "zod";
 import { prisma } from "../db.js";
-import { requireAuth, requireRoles } from "../middleware/auth.js";
+import {
+  invalidateAuthUserCache,
+  requireAuth,
+  requireRoles,
+} from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { recalculateSessionTotals } from "../services/billing.js";
 import {
@@ -17,6 +21,13 @@ import {
 } from "../services/qr.js";
 import { logActivity } from "../services/audit.js";
 import { signKdsUnlockToken, verifyKdsUnlockToken } from "../services/kdsLock.js";
+import {
+  CHECKIN_TARGET,
+  createBonusScratchReward,
+  getKolkataDateKey,
+  getRestaurantScratchConfig,
+  isMissingLoyaltyTableError,
+} from "../services/loyalty.js";
 import {
   emitKdsSecurityUpdated,
   emitMenuUpdated,
@@ -77,13 +88,13 @@ router.get("/bootstrap", async (req, res) => {
         where: { restaurantId },
         include: { items: true, table: true },
         orderBy: { createdAt: "desc" },
-        take: 100,
+        take: 60,
       }),
       prisma.serviceRequest.findMany({
         where: { restaurantId },
         include: { table: true },
         orderBy: { createdAt: "desc" },
-        take: 60,
+        take: 40,
       }),
       prisma.menuCategory.findMany({
         where: { restaurantId },
@@ -137,6 +148,8 @@ router.get("/bootstrap", async (req, res) => {
 
   const billableSessions = activeSessions.filter(isBillableSession);
 
+  const staleOccupiedIds: string[] = [];
+
   const tablesWithQr = await Promise.all(
     tables.map(async (t) => {
       const rawActiveSession = activeSessions.find(
@@ -149,10 +162,8 @@ router.get("/bootstrap", async (req, res) => {
         rawActiveSession && isBillableSession(rawActiveSession) ? rawActiveSession : null;
       let tableRecord = t;
       if (t.status === "OCCUPIED" && !hasActiveOrders) {
-        tableRecord = await prisma.table.update({
-          where: { id: t.id },
-          data: { status: "FREE" },
-        });
+        staleOccupiedIds.push(t.id);
+        tableRecord = { ...t, status: "FREE" };
       }
       if (!canSeeQr) {
         const { qrToken: _omitted, ...safeTable } = tableRecord;
@@ -171,6 +182,15 @@ router.get("/bootstrap", async (req, res) => {
       };
     })
   );
+
+  if (staleOccupiedIds.length > 0) {
+    void prisma.table
+      .updateMany({
+        where: { id: { in: staleOccupiedIds } },
+        data: { status: "FREE" },
+      })
+      .catch(() => {});
+  }
 
   const { kdsPasscodeHash: _kdsHash, ...restRestaurant } = restaurant;
   const safeRestaurant = canSeeSecrets
@@ -260,7 +280,10 @@ router.patch(
       include: { items: true, table: true },
     });
 
-    await recalculateSessionTotals(order.sessionId);
+    if (status === "CANCELLED") {
+      await recalculateSessionTotals(order.sessionId);
+    }
+
     const fullSession = await prisma.tableSession.findUnique({
       where: { id: order.sessionId },
       include: {
@@ -271,7 +294,7 @@ router.patch(
       },
     });
 
-    await logActivity({
+    void logActivity({
       restaurantId: req.user!.restaurantId,
       userId: req.user!.userId,
       userName: req.user!.name,
@@ -279,7 +302,7 @@ router.patch(
       entityType: "Order",
       entityId: order.id,
       details: { tableId: order.tableId, cancelReason },
-    });
+    }).catch(() => {});
 
     emitOrderUpdated(req.user!.restaurantId, order.sessionId, updatedOrder);
     if (fullSession) {
@@ -503,7 +526,7 @@ router.post(
       include: { table: true, orders: { include: { items: true } }, payments: true },
     });
 
-    await logActivity({
+    void logActivity({
       restaurantId: req.user!.restaurantId,
       userId: req.user!.userId,
       userName: req.user!.name,
@@ -511,7 +534,7 @@ router.post(
       entityType: "TableSession",
       entityId: session.id,
       details: { discountAmount, discountReason },
-    });
+    }).catch(() => {});
 
     emitSessionUpdated(req.user!.restaurantId, session.id, fullSession);
     return res.json({ session: fullSession });
@@ -578,30 +601,30 @@ router.post(
     });
 
     const { dispatchWhatsAppBill } = await import("../services/whatsapp.js");
-    await dispatchWhatsAppBill(session.id).catch((err) => {
-      console.warn("[WhatsApp Dispatch] cash paid error:", err);
-    });
 
-    const updatedSession = await prisma.tableSession.findUnique({
-      where: { id: session.id },
-      include: { table: true, orders: { include: { items: true } }, payments: true },
-    });
+    const [, updatedTable, , updatedSession] = await Promise.all([
+      dispatchWhatsAppBill(session.id).catch((err) => {
+        console.warn("[WhatsApp Dispatch] cash paid error:", err);
+      }),
+      prisma.table.update({
+        where: { id: session.tableId },
+        data: { status: "PAID" },
+      }),
+      prisma.serviceRequest.updateMany({
+        where: {
+          sessionId: session.id,
+          type: { in: ["REQUEST_BILL", "CASH_PAYMENT"] },
+          status: { not: "RESOLVED" },
+        },
+        data: { status: "RESOLVED", resolvedAt: now, resolvedById: req.user!.userId },
+      }),
+      prisma.tableSession.findUnique({
+        where: { id: session.id },
+        include: { table: true, orders: { include: { items: true } }, payments: true },
+      }),
+    ]);
 
-    const updatedTable = await prisma.table.update({
-      where: { id: session.tableId },
-      data: { status: "PAID" },
-    });
-
-    await prisma.serviceRequest.updateMany({
-      where: {
-        sessionId: session.id,
-        type: { in: ["REQUEST_BILL", "CASH_PAYMENT"] },
-        status: { not: "RESOLVED" },
-      },
-      data: { status: "RESOLVED", resolvedAt: now, resolvedById: req.user!.userId },
-    });
-
-    await logActivity({
+    void logActivity({
       restaurantId: req.user!.restaurantId,
       userId: req.user!.userId,
       userName: req.user!.name,
@@ -609,7 +632,7 @@ router.post(
       entityType: "TableSession",
       entityId: session.id,
       details: { tableNumber: session.table.number, amount: recalculated.total },
-    });
+    }).catch(() => {});
 
     emitSessionUpdated(req.user!.restaurantId, session.id, updatedSession);
     emitTableUpdated(req.user!.restaurantId, updatedTable);
@@ -1301,7 +1324,9 @@ router.patch(
       },
     });
 
-    await logActivity({
+    invalidateAuthUserCache(updated.id);
+
+    void logActivity({
       restaurantId: req.user!.restaurantId,
       userId: req.user!.userId,
       userName: req.user!.name,
@@ -1309,7 +1334,7 @@ router.patch(
       entityType: "User",
       entityId: updated.id,
       details: body,
-    });
+    }).catch(() => {});
 
     emitStaffUpdated(req.user!.restaurantId, { type: "STAFF_UPDATED", userId: updated.id });
     return res.json({ user: updated });
@@ -1334,8 +1359,9 @@ router.delete(
     }
 
     await prisma.user.delete({ where: { id: target.id } });
+    invalidateAuthUserCache(target.id);
 
-    await logActivity({
+    void logActivity({
       restaurantId: req.user!.restaurantId,
       userId: req.user!.userId,
       userName: req.user!.name,
@@ -1343,7 +1369,7 @@ router.delete(
       entityType: "User",
       entityId: target.id,
       details: { email: target.email, role: target.role, name: target.name },
-    });
+    }).catch(() => {});
 
     emitStaffUpdated(req.user!.restaurantId, {
       type: target.isActive ? "STAFF_REMOVED" : "SIGNUP_REJECTED",
@@ -1407,7 +1433,7 @@ router.patch(
       data: body,
     });
 
-    await logActivity({
+    void logActivity({
       restaurantId: req.user!.restaurantId,
       userId: req.user!.userId,
       userName: req.user!.name,
@@ -1415,7 +1441,7 @@ router.patch(
       entityType: "Restaurant",
       entityId: updated.id,
       details: body,
-    });
+    }).catch(() => {});
 
     return res.json({ restaurant: updated });
   }
@@ -1761,26 +1787,357 @@ router.get(
       });
     }
 
+    const [scratchCfg, allCheckIns, allRewards] = await Promise.all([
+      getRestaurantScratchConfig(restaurantId),
+      prisma.customerCheckIn
+        .findMany({
+          where: { restaurantId },
+          orderBy: { checkInDate: "asc" },
+        })
+        .catch((err) => {
+          if (isMissingLoyaltyTableError(err)) return [];
+          throw err;
+        }),
+      prisma.customerScratchReward
+        .findMany({
+          where: { restaurantId },
+          orderBy: { createdAt: "desc" },
+        })
+        .catch((err) => {
+          if (isMissingLoyaltyTableError(err)) return [];
+          throw err;
+        }),
+    ]);
+
+    const targetCount = scratchCfg.requiredCheckIns;
+    const todayKey = getKolkataDateKey();
+    const checkInsByKey = new Map<string, typeof allCheckIns>();
+    for (const ci of allCheckIns) {
+      const list = checkInsByKey.get(ci.customerKey) || [];
+      list.push(ci);
+      checkInsByKey.set(ci.customerKey, list);
+    }
+
+    const rewardsByKey = new Map<string, typeof allRewards>();
+    for (const rw of allRewards) {
+      const list = rewardsByKey.get(rw.customerKey) || [];
+      list.push(rw);
+      rewardsByKey.set(rw.customerKey, list);
+    }
+
     const customers = Array.from(grouped.values())
-      .map((b) => ({
-        customerKey: b.customerKey,
-        name: b.name,
-        phone: b.phone,
-        whatsapp: b.whatsapp,
-        firstVisitAt: b.firstVisitAt,
-        lastVisitAt: b.lastVisitAt,
-        visitsCount: b.visitsCount,
-        ordersCount: b.ordersCount,
-        totalSpent: b.totalSpent,
-        favoriteDishes: Array.from(b.dishCounts.entries())
-          .sort((a, bCount) => bCount[1] - a[1])
-          .slice(0, 5)
-          .map(([name, count]) => ({ name, count })),
-        sessions: b.sessions,
-      }))
+      .map((b) => {
+        const custCheckIns = checkInsByKey.get(b.customerKey) || [];
+        const unconsumed = custCheckIns.filter((c) => !c.consumedByRewardId);
+        const custRewards = rewardsByKey.get(b.customerKey) || [];
+        const activeReward = custRewards.find((r) => r.status === "SCRATCHED") || null;
+        const redeemedRewardsCount = custRewards.filter((r) => r.status === "REDEEMED").length;
+        const sixthDate =
+          unconsumed.length >= targetCount ? unconsumed[targetCount - 1].checkInDate : null;
+        const readyByDate =
+          sixthDate !== null && (!scratchCfg.nextDayOnly || todayKey > sixthDate);
+
+        return {
+          customerKey: b.customerKey,
+          name: b.name,
+          phone: b.phone,
+          whatsapp: b.whatsapp,
+          firstVisitAt: b.firstVisitAt,
+          lastVisitAt: b.lastVisitAt,
+          visitsCount: b.visitsCount,
+          ordersCount: b.ordersCount,
+          totalSpent: b.totalSpent,
+          checkInsCount: Math.min(unconsumed.length, targetCount),
+          totalCheckIns: custCheckIns.length,
+          eligibleToScratch: scratchCfg.enabled && !activeReward && readyByDate,
+          pendingNextDay:
+            scratchCfg.enabled && !activeReward && sixthDate !== null && !readyByDate,
+          activeReward: activeReward
+            ? {
+                id: activeReward.id,
+                wonItemName: activeReward.wonItemName,
+                wonItemPrice: activeReward.wonItemPrice,
+                status: activeReward.status,
+              }
+            : null,
+          redeemedRewardsCount,
+          recentRewards: custRewards.slice(0, 5).map((r) => ({
+            id: r.id,
+            wonItemName: r.wonItemName,
+            wonItemPrice: r.wonItemPrice,
+            status: r.status,
+            scratchedAt: r.scratchedAt.toISOString(),
+            redeemedAt: r.redeemedAt ? r.redeemedAt.toISOString() : null,
+          })),
+          favoriteDishes: Array.from(b.dishCounts.entries())
+            .sort((a, bCount) => bCount[1] - a[1])
+            .slice(0, 5)
+            .map(([name, count]) => ({ name, count })),
+          sessions: b.sessions,
+        };
+      })
       .sort((a, b) => new Date(b.lastVisitAt).getTime() - new Date(a.lastVisitAt).getTime());
 
     return res.json({ customers });
+  }
+);
+
+/**
+ * Scratch Card Management Endpoints (OWNER / MANAGER)
+ */
+router.get(
+  "/scratch-cards",
+  requireRoles("OWNER", "MANAGER"),
+  async (req, res) => {
+    const restaurantId = req.user!.restaurantId;
+    const [config, allCheckIns, rewards] = await Promise.all([
+      getRestaurantScratchConfig(restaurantId),
+      prisma.customerCheckIn
+        .findMany({
+          where: { restaurantId },
+          orderBy: { checkInDate: "desc" },
+          take: 500,
+        })
+        .catch((err) => {
+          if (isMissingLoyaltyTableError(err)) return [];
+          throw err;
+        }),
+      prisma.customerScratchReward
+        .findMany({
+          where: { restaurantId },
+          orderBy: { createdAt: "desc" },
+          take: 150,
+        })
+        .catch((err) => {
+          if (isMissingLoyaltyTableError(err)) return [];
+          throw err;
+        }),
+    ]);
+
+    const todayKey = getKolkataDateKey();
+    const progressMap = new Map<
+      string,
+      {
+        customerKey: string;
+        customerName: string;
+        customerPhone: string;
+        unconsumedCount: number;
+        totalCheckIns: number;
+        lastCheckInDate: string;
+        datesAsc: string[];
+      }
+    >();
+
+    for (const ci of allCheckIns) {
+      let row = progressMap.get(ci.customerKey);
+      if (!row) {
+        row = {
+          customerKey: ci.customerKey,
+          customerName: ci.customerName || "Guest",
+          customerPhone: ci.customerPhone || ci.customerKey,
+          unconsumedCount: 0,
+          totalCheckIns: 0,
+          lastCheckInDate: ci.checkInDate,
+          datesAsc: [],
+        };
+        progressMap.set(ci.customerKey, row);
+      }
+      row.totalCheckIns += 1;
+      if (ci.customerName && row.customerName === "Guest") row.customerName = ci.customerName;
+      if (ci.customerPhone && row.customerPhone === ci.customerKey) {
+        row.customerPhone = ci.customerPhone;
+      }
+      if (ci.checkInDate > row.lastCheckInDate) row.lastCheckInDate = ci.checkInDate;
+      if (!ci.consumedByRewardId) {
+        row.unconsumedCount += 1;
+        row.datesAsc.push(ci.checkInDate);
+      }
+    }
+
+    const activeByKey = new Set(
+      rewards.filter((r) => r.status === "SCRATCHED").map((r) => r.customerKey)
+    );
+
+    const customersProgress = Array.from(progressMap.values())
+      .map((p) => {
+        p.datesAsc.sort();
+        const nthDate =
+          p.datesAsc.length >= config.requiredCheckIns
+            ? p.datesAsc[config.requiredCheckIns - 1]
+            : null;
+        const readyToScratch =
+          config.enabled &&
+          !activeByKey.has(p.customerKey) &&
+          nthDate !== null &&
+          (!config.nextDayOnly || todayKey > nthDate);
+        return {
+          customerKey: p.customerKey,
+          customerName: p.customerName,
+          customerPhone: p.customerPhone,
+          unconsumedCount: Math.min(p.unconsumedCount, config.requiredCheckIns),
+          totalCheckIns: p.totalCheckIns,
+          lastCheckInDate: p.lastCheckInDate,
+          readyToScratch,
+          hasActiveCard: activeByKey.has(p.customerKey),
+        };
+      })
+      .sort((a, b) => b.unconsumedCount - a.unconsumedCount || b.totalCheckIns - a.totalCheckIns)
+      .slice(0, 60);
+
+    const activeRewardsCount = rewards.filter((r) => r.status === "SCRATCHED").length;
+    const redeemedRewards = rewards.filter((r) => r.status === "REDEEMED");
+    const totalFreeValueGiven = Math.round(
+      redeemedRewards.reduce((sum, r) => sum + (r.wonItemPrice || 0), 0)
+    );
+
+    return res.json({
+      config,
+      stats: {
+        totalCheckIns: allCheckIns.length,
+        activeCollectorsCount: customersProgress.filter((p) => p.unconsumedCount > 0).length,
+        readyToScratchCount: customersProgress.filter((p) => p.readyToScratch).length,
+        activeRewardsCount,
+        redeemedRewardsCount: redeemedRewards.length,
+        totalFreeValueGiven,
+      },
+      rewards: rewards.map((r) => ({
+        id: r.id,
+        customerKey: r.customerKey,
+        customerName: r.customerName || "Guest",
+        customerPhone: r.customerPhone || r.customerKey,
+        wonMenuItemId: r.wonMenuItemId,
+        wonItemName: r.wonItemName,
+        wonItemPrice: r.wonItemPrice,
+        wonItemIsVeg: r.wonItemIsVeg,
+        status: r.status,
+        unlockedAfterDate: r.unlockedAfterDate,
+        scratchedAt: r.scratchedAt.toISOString(),
+        redeemedAt: r.redeemedAt ? r.redeemedAt.toISOString() : null,
+      })),
+      customersProgress,
+    });
+  }
+);
+
+const scratchConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  requiredCheckIns: z.number().int().min(1).max(30).optional(),
+  nextDayOnly: z.boolean().optional(),
+  prizeItemIds: z.array(z.string().min(1)).max(200).optional(),
+});
+
+router.patch(
+  "/scratch-cards/config",
+  requireRoles("OWNER", "MANAGER"),
+  validateBody(scratchConfigSchema),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof scratchConfigSchema>;
+    await prisma.restaurant.update({
+      where: { id: req.user!.restaurantId },
+      data: {
+        ...(body.enabled !== undefined ? { scratchCardEnabled: body.enabled } : {}),
+        ...(body.requiredCheckIns !== undefined
+          ? { scratchRequiredCheckIns: body.requiredCheckIns }
+          : {}),
+        ...(body.nextDayOnly !== undefined ? { scratchNextDayOnly: body.nextDayOnly } : {}),
+        ...(body.prizeItemIds !== undefined
+          ? { scratchPrizeItemIdsJson: JSON.stringify(body.prizeItemIds) }
+          : {}),
+      },
+    });
+    const config = await getRestaurantScratchConfig(req.user!.restaurantId);
+    void logActivity({
+      restaurantId: req.user!.restaurantId,
+      userId: req.user!.userId,
+      userName: req.user!.name,
+      action: "SCRATCH_CONFIG_UPDATED",
+      entityType: "Restaurant",
+      entityId: req.user!.restaurantId,
+      details: { ...config },
+    }).catch(() => {});
+    return res.json({ config });
+  }
+);
+
+const grantScratchSchema = z.object({
+  phone: z.string().trim().min(10).max(24),
+  customerName: z.string().trim().max(80).optional(),
+  menuItemId: z.string().optional(),
+});
+
+router.post(
+  "/scratch-cards/grant",
+  requireRoles("OWNER", "MANAGER"),
+  validateBody(grantScratchSchema),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof grantScratchSchema>;
+    const result = await createBonusScratchReward({
+      restaurantId: req.user!.restaurantId,
+      phone: body.phone,
+      customerName: body.customerName,
+      menuItemId: body.menuItemId || undefined,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    void logActivity({
+      restaurantId: req.user!.restaurantId,
+      userId: req.user!.userId,
+      userName: req.user!.name,
+      action: "SCRATCH_CARD_GRANTED",
+      entityType: "CustomerScratchReward",
+      entityId: result.reward.id,
+      details: { phone: body.phone, wonItemName: result.reward.wonItemName },
+    }).catch(() => {});
+    return res.status(201).json({
+      reward: {
+        id: result.reward.id,
+        customerKey: result.reward.customerKey,
+        customerName: result.reward.customerName || "VIP Guest",
+        customerPhone: result.reward.customerPhone,
+        wonMenuItemId: result.reward.wonMenuItemId,
+        wonItemName: result.reward.wonItemName,
+        wonItemPrice: result.reward.wonItemPrice,
+        wonItemIsVeg: result.reward.wonItemIsVeg,
+        status: result.reward.status,
+        unlockedAfterDate: result.reward.unlockedAfterDate,
+        scratchedAt: result.reward.scratchedAt.toISOString(),
+        redeemedAt: null,
+      },
+    });
+  }
+);
+
+const updateScratchStatusSchema = z.object({
+  status: z.enum(["REDEEMED", "CANCELLED"]),
+});
+
+router.patch(
+  "/scratch-cards/:rewardId",
+  requireRoles("OWNER", "MANAGER"),
+  validateBody(updateScratchStatusSchema),
+  async (req, res) => {
+    const { status } = req.body as z.infer<typeof updateScratchStatusSchema>;
+    const existing = await prisma.customerScratchReward.findFirst({
+      where: { id: req.params.rewardId, restaurantId: req.user!.restaurantId },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: "Scratch card reward not found" });
+    }
+    const updated = await prisma.customerScratchReward.update({
+      where: { id: existing.id },
+      data: {
+        status,
+        redeemedAt: status === "REDEEMED" ? existing.redeemedAt || new Date() : existing.redeemedAt,
+      },
+    });
+    return res.json({
+      reward: {
+        id: updated.id,
+        status: updated.status,
+        redeemedAt: updated.redeemedAt ? updated.redeemedAt.toISOString() : null,
+      },
+    });
   }
 );
 

@@ -7,6 +7,7 @@ import { prisma } from "../src/db.js";
 import { CashfreeAdapter } from "../src/services/payment/CashfreeAdapter.js";
 import { generateTableQrToken } from "../src/services/qr.js";
 import { setNeonTokenVerifierForTests } from "../src/services/neonAuth.js";
+import { getKolkataDateKey, normalizeCustomerKey } from "../src/services/loyalty.js";
 
 const app = createApp();
 
@@ -593,5 +594,264 @@ describe("QR-Based Smart Restaurant Ordering System — PRD Acceptance & Edge-Ca
     assert.ok(aarav.ordersCount >= 1);
     assert.ok(aarav.sessions.length === 1);
     assert.ok(aarav.sessions[0].orders.length >= 1);
+    assert.equal(custLogin.body.newCheckInRecorded, true);
+    assert.equal(custLogin.body.loyalty.checkInsCount, 1);
+  });
+
+  it("6-Day Check-In & Next-Day Scratch Card: daily cap, next-day lock, scratch win, and Rs.0 free redemption", async () => {
+    const phone = "9876500001";
+    const customerKey = normalizeCustomerKey(phone);
+
+    // 1. Login + first order marks check-in #1; second order same day stays capped at 1/day
+    const scan2 = await request(app).get(
+      `/api/public/t/${restaurantSlug}/${table1Token}?newSession=1`
+    );
+    assert.equal(scan2.status, 200);
+    const loyaltySessId = scan2.body.session.id;
+
+    await request(app)
+      .post(`/api/public/sessions/${loyaltySessId}/customer-login`)
+      .send({
+        tableToken: table1Token,
+        name: "Riya Sharma",
+        mobileNumber: phone,
+        sameAsMobile: true,
+      })
+      .expect(200);
+
+    const firstOrder = await request(app)
+      .post(`/api/public/sessions/${loyaltySessId}/orders`)
+      .send({
+        tableToken: table1Token,
+        idempotencyKey: `first-checkin-${Date.now()}`,
+        items: [{ itemId: secondMenuItemId, quantity: 1 }],
+      });
+    assert.equal(firstOrder.status, 201);
+    assert.equal(firstOrder.body.newCheckInRecorded, true);
+    assert.equal(firstOrder.body.loyalty.checkInsCount, 1);
+
+    const sameDayOrder = await request(app)
+      .post(`/api/public/sessions/${loyaltySessId}/orders`)
+      .send({
+        tableToken: table1Token,
+        idempotencyKey: `same-day-cap-${Date.now()}`,
+        items: [{ itemId: secondMenuItemId, quantity: 1 }],
+      });
+    assert.equal(sameDayOrder.status, 201);
+    assert.equal(sameDayOrder.body.newCheckInRecorded, false);
+    assert.equal(sameDayOrder.body.loyalty.checkInsCount, 1);
+
+    // 2. Scratching with only 1 check-in is rejected
+    const tooEarlyScratch = await request(app).post("/api/public/loyalty/scratch").send({
+      restaurantSlug,
+      tableToken: table1Token,
+      sessionId: loyaltySessId,
+      phone,
+    });
+    assert.equal(tooEarlyScratch.status, 400);
+    assert.equal(tooEarlyScratch.body.code, "NOT_ENOUGH_CHECKINS");
+
+    // 3. Seed 5 previous days (total 6 check-ins ending today) -> unlocks NEXT DAY only
+    const dateBefore = (daysAgo: number) => {
+      const d = new Date(Date.now() - daysAgo * 86_400_000);
+      return getKolkataDateKey(d);
+    };
+
+    await prisma.customerCheckIn.createMany({
+      data: [5, 4, 3, 2, 1].map((d) => ({
+        restaurantId,
+        customerKey,
+        customerName: "Aarav Verma",
+        customerPhone: phone,
+        sessionId: loyaltySessId,
+        checkInDate: dateBefore(d),
+      })),
+    });
+
+    const sameDayStatus = await request(app).get(
+      `/api/public/loyalty/status?restaurantSlug=${restaurantSlug}&tableToken=${table1Token}&phone=${phone}`
+    );
+    assert.equal(sameDayStatus.status, 200);
+    assert.equal(sameDayStatus.body.loyalty.checkInsCount, 6);
+    assert.equal(sameDayStatus.body.loyalty.pendingNextDay, true);
+    assert.equal(sameDayStatus.body.loyalty.eligibleToScratch, false);
+
+    const sameDayScratch = await request(app).post("/api/public/loyalty/scratch").send({
+      restaurantSlug,
+      tableToken: table1Token,
+      phone,
+    });
+    assert.equal(sameDayScratch.status, 400);
+    assert.equal(sameDayScratch.body.code, "UNLOCKS_NEXT_DAY");
+
+    // 4. Simulate NEXT DAY scan by shifting the 6 check-in dates back by 1 day
+    const existingCheckIns = await prisma.customerCheckIn.findMany({
+      where: { restaurantId, customerKey, consumedByRewardId: null },
+      orderBy: { checkInDate: "asc" },
+    });
+    assert.equal(existingCheckIns.length, 6);
+    await prisma.customerCheckIn.deleteMany({
+      where: { id: { in: existingCheckIns.map((c) => c.id) } },
+    });
+    await prisma.customerCheckIn.createMany({
+      data: [6, 5, 4, 3, 2, 1].map((daysAgo) => ({
+        restaurantId,
+        customerKey,
+        customerName: "Aarav Verma",
+        customerPhone: phone,
+        sessionId: loyaltySessId,
+        checkInDate: dateBefore(daysAgo),
+      })),
+    });
+
+    const nextDayStatus = await request(app).get(
+      `/api/public/loyalty/status?restaurantSlug=${restaurantSlug}&tableToken=${table1Token}&phone=${phone}`
+    );
+    assert.equal(nextDayStatus.status, 200);
+    assert.equal(nextDayStatus.body.loyalty.eligibleToScratch, true);
+
+    const scratchRes = await request(app).post("/api/public/loyalty/scratch").send({
+      restaurantSlug,
+      tableToken: table1Token,
+      sessionId: loyaltySessId,
+      phone,
+      customerName: "Aarav Verma",
+    });
+    assert.equal(scratchRes.status, 200);
+    assert.equal(scratchRes.body.reward.status, "SCRATCHED");
+    assert.ok(scratchRes.body.reward.wonItemName);
+    assert.equal(scratchRes.body.loyalty.checkInsCount, 0);
+
+    const rewardId = scratchRes.body.reward.id;
+
+    // 5. Another customer on a separate table cannot hijack this reward
+    const thiefTable = await prisma.table.create({
+      data: {
+        restaurantId,
+        number: 99,
+        name: "Table 99",
+        area: "Patio",
+        capacity: 2,
+        qrToken: generateTableQrToken(restaurantId, 99),
+      },
+    });
+    const thiefScan = await request(app).get(
+      `/api/public/t/${restaurantSlug}/${thiefTable.qrToken}`
+    );
+    await request(app)
+      .post(`/api/public/sessions/${thiefScan.body.session.id}/customer-login`)
+      .send({
+        tableToken: thiefTable.qrToken,
+        name: "Other Guest",
+        mobileNumber: "9111222333",
+        sameAsMobile: true,
+      })
+      .expect(200);
+
+    const hijackOrder = await request(app)
+      .post(`/api/public/sessions/${thiefScan.body.session.id}/orders`)
+      .send({
+        tableToken: thiefTable.qrToken,
+        idempotencyKey: `hijack-${Date.now()}`,
+        rewardId,
+        items: [],
+      });
+    assert.equal(hijackOrder.status, 403);
+
+    // 6. Owner of the reward redeems it at Rs.0
+    const redeemRes = await request(app)
+      .post(`/api/public/sessions/${loyaltySessId}/orders`)
+      .send({
+        tableToken: table1Token,
+        idempotencyKey: `redeem-${Date.now()}`,
+        rewardId,
+        items: [],
+      });
+    assert.equal(redeemRes.status, 201);
+    assert.equal(redeemRes.body.order.subtotal, 0);
+    assert.equal(redeemRes.body.order.items.length, 1);
+    assert.equal(redeemRes.body.order.items[0].lineTotal, 0);
+    assert.equal(redeemRes.body.order.items[0].unitPriceSnapshot, 0);
+    assert.equal(redeemRes.body.loyalty.activeReward, null);
+    assert.equal(redeemRes.body.loyalty.redeemedCount, 1);
+
+    // 7. Staff CRM shows redeemed reward summary
+    const crmRes = await request(app)
+      .get("/api/manager/customers")
+      .set("Authorization", `Bearer ${managerToken}`);
+    assert.equal(crmRes.status, 200);
+    const aarav = crmRes.body.customers.find((c: { customerKey: string }) => c.customerKey === customerKey);
+    assert.ok(aarav);
+    assert.equal(aarav.redeemedRewardsCount, 1);
+  });
+
+  it("Manager Scratch Cards: configure rules/prize pool, grant bonus card, void/redeem, and enforce RBAC", async () => {
+    // Active Kitchen role cannot access scratch card admin endpoints (403)
+    const activeChefEmail = `chef-sc-${Date.now()}@test.local`;
+    await request(app)
+      .post("/api/manager/staff")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({
+        name: "Active Chef",
+        email: activeChefEmail,
+        password: "chefpass123",
+        role: "KITCHEN",
+      })
+      .expect(201);
+    const chefLogin = await request(app)
+      .post("/api/auth/login")
+      .send({ email: activeChefEmail, password: "chefpass123" })
+      .expect(200);
+
+    const kdsAttempt = await request(app)
+      .get("/api/manager/scratch-cards")
+      .set("Authorization", `Bearer ${chefLogin.body.token}`);
+    assert.equal(kdsAttempt.status, 403);
+
+    // Update rules & prize pool
+    const cfgRes = await request(app)
+      .patch("/api/manager/scratch-cards/config")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({
+        enabled: true,
+        requiredCheckIns: 4,
+        nextDayOnly: false,
+        prizeItemIds: [firstMenuItemId],
+      });
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgRes.body.config.requiredCheckIns, 4);
+    assert.equal(cfgRes.body.config.nextDayOnly, false);
+    assert.deepEqual(cfgRes.body.config.prizeItemIds, [firstMenuItemId]);
+
+    // Grant VIP bonus card
+    const grantRes = await request(app)
+      .post("/api/manager/scratch-cards/grant")
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({
+        phone: "9988776655",
+        customerName: "VIP Meera",
+        menuItemId: firstMenuItemId,
+      });
+    assert.equal(grantRes.status, 201);
+    assert.equal(grantRes.body.reward.status, "SCRATCHED");
+    assert.equal(grantRes.body.reward.wonMenuItemId, firstMenuItemId);
+
+    const grantedId = grantRes.body.reward.id;
+
+    // Dashboard lists the granted card & updated stats
+    const listRes = await request(app)
+      .get("/api/manager/scratch-cards")
+      .set("Authorization", `Bearer ${managerToken}`);
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.body.config.requiredCheckIns, 4);
+    assert.ok(listRes.body.rewards.some((r: { id: string }) => r.id === grantedId));
+
+    // Manager voids the granted card
+    const voidRes = await request(app)
+      .patch(`/api/manager/scratch-cards/${grantedId}`)
+      .set("Authorization", `Bearer ${managerToken}`)
+      .send({ status: "CANCELLED" });
+    assert.equal(voidRes.status, 200);
+    assert.equal(voidRes.body.reward.status, "CANCELLED");
   });
 });

@@ -45,6 +45,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Ticket,
   TrendingUp,
   Users,
   UtensilsCrossed,
@@ -74,6 +75,7 @@ import { ReportsTab } from "@/components/manager/ReportsTab";
 import { GpsGuardTab } from "@/components/manager/GpsGuardTab";
 import { KdsSecurityTab } from "@/components/manager/KdsSecurityTab";
 import { CustomersTab } from "@/components/manager/CustomersTab";
+import { ScratchCardsTab } from "@/components/manager/ScratchCardsTab";
 import { StaffOrderModal } from "@/components/manager/StaffOrderModal";
 import {
   ColorMode,
@@ -101,6 +103,7 @@ type PortalTab =
   | "gps"
   | "kds_lock"
   | "customers"
+  | "scratch_cards"
   | "reports";
 
 type OverviewTab = "orders" | "floor" | "alerts" | "billing";
@@ -155,6 +158,8 @@ export default function ManagerPortalPage() {
   // GSAP Flip container + captured pre-switch snapshot
   const gridRef = useRef<HTMLDivElement | null>(null);
   const flipStateRef = useRef<Flip.FlipState | null>(null);
+  const bootstrapInFlightRef = useRef<Promise<void> | null>(null);
+  const bootstrapTimerRef = useRef<number | null>(null);
 
   const theme = getGlassTheme(themeId, colorMode);
   const s = getGlassSurfaces(colorMode);
@@ -225,30 +230,52 @@ export default function ManagerPortalPage() {
 
   const loadBootstrap = useCallback(
     async (authToken: string) => {
-      try {
-        const res = await apiFetch<BootstrapData>(
-          `/api/manager/bootstrap?baseUrl=${encodeURIComponent(window.location.origin)}`,
-          { token: authToken }
-        );
-        setData(res);
-        setLoadError("");
-        setSelectedTableId((prev) => prev || res.tables[0]?.id || null);
-      } catch (err) {
-        const status = (err as Error & { status?: number })?.status;
-        if (status === 401 || status === 403) {
-          localStorage.removeItem("naveen_staff_token");
-          localStorage.removeItem("naveen_staff_user");
-          router.replace("/manager/login");
-          return;
-        }
-        setLoadError(
-          err instanceof Error
-            ? err.message
-            : "Could not reach backend server. Ensure the backend API is running."
-        );
+      if (bootstrapInFlightRef.current) {
+        return bootstrapInFlightRef.current;
       }
+      const run = (async () => {
+        try {
+          const res = await apiFetch<BootstrapData>(
+            `/api/manager/bootstrap?baseUrl=${encodeURIComponent(window.location.origin)}`,
+            { token: authToken }
+          );
+          setData(res);
+          setLoadError("");
+          setSelectedTableId((prev) => prev || res.tables[0]?.id || null);
+        } catch (err) {
+          const status = (err as Error & { status?: number })?.status;
+          if (status === 401 || status === 403) {
+            localStorage.removeItem("naveen_staff_token");
+            localStorage.removeItem("naveen_staff_user");
+            router.replace("/manager/login");
+            return;
+          }
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : "Could not reach backend server. Ensure the backend API is running."
+          );
+        } finally {
+          bootstrapInFlightRef.current = null;
+        }
+      })();
+      bootstrapInFlightRef.current = run;
+      return run;
     },
     [router]
+  );
+
+  const scheduleBootstrapRefresh = useCallback(
+    (authToken: string) => {
+      if (bootstrapTimerRef.current) {
+        window.clearTimeout(bootstrapTimerRef.current);
+      }
+      bootstrapTimerRef.current = window.setTimeout(() => {
+        bootstrapTimerRef.current = null;
+        loadBootstrap(authToken).catch(() => {});
+      }, 180);
+    },
+    [loadBootstrap]
   );
 
   // Auth check on mount
@@ -286,30 +313,31 @@ export default function ManagerPortalPage() {
     socket.on("order:created", (order: Order) => {
       if (soundEnabled) playAlertChime("order");
       showToast(`New Order: Table ${order.table?.number || "?"} (Round #${order.roundNumber})`);
-      loadBootstrap(token).catch(() => {});
+      scheduleBootstrapRefresh(token);
     });
 
-    socket.on("order:updated", () => loadBootstrap(token).catch(() => {}));
-    socket.on("table:updated", () => loadBootstrap(token).catch(() => {}));
-    socket.on("session:updated", () => loadBootstrap(token).catch(() => {}));
-    socket.on("menu:updated", () => loadBootstrap(token).catch(() => {}));
+    socket.on("order:updated", () => scheduleBootstrapRefresh(token));
+    socket.on("table:updated", () => scheduleBootstrapRefresh(token));
+    socket.on("session:updated", () => scheduleBootstrapRefresh(token));
+    socket.on("menu:updated", () => scheduleBootstrapRefresh(token));
 
     socket.on("service:requested", (req: ServiceRequest) => {
       if (soundEnabled) playAlertChime("waiter");
       showToast(`Alert from Table ${req.table?.number || "?"}: ${req.reason || req.type}`);
-      loadBootstrap(token).catch(() => {});
+      scheduleBootstrapRefresh(token);
     });
-    socket.on("service:updated", () => loadBootstrap(token).catch(() => {}));
+    socket.on("service:updated", () => scheduleBootstrapRefresh(token));
 
     const poll = setInterval(() => {
       loadBootstrap(token).catch(() => {});
-    }, 10000);
+    }, 15000);
 
     return () => {
       clearInterval(poll);
+      if (bootstrapTimerRef.current) window.clearTimeout(bootstrapTimerRef.current);
       socket.disconnect();
     };
-  }, [token, user, soundEnabled, loadBootstrap, showToast]);
+  }, [token, user, soundEnabled, loadBootstrap, scheduleBootstrapRefresh, showToast]);
 
   // Switch tabs with GSAP Flip snapshot across the 4 operational views
   const switchTab = useCallback(
@@ -335,11 +363,9 @@ export default function ManagerPortalPage() {
     flipStateRef.current = null;
 
     const anim = Flip.from(state, {
-      duration: 0.62,
-      ease: "power3.inOut",
-      stagger: 0.025,
+      duration: 0.18,
+      ease: "power2.out",
       scale: true,
-      nested: true,
       prune: true,
       onComplete: () => {
         gsap.set("[data-flip-id]", { clearProps: "transform" });
@@ -378,55 +404,97 @@ export default function ManagerPortalPage() {
   };
 
   const updateOrderStatus = async (orderId: string, status: string, reason = "") => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            orders: prev.orders.map((o) =>
+              o.id === orderId ? { ...o, status: status as Order["status"] } : o
+            ),
+          }
+        : prev
+    );
+    showToast(`Order marked ${status}`);
     try {
       await apiFetch(`/api/manager/orders/${orderId}/status`, {
         method: "PATCH",
         token,
         body: JSON.stringify({ status, cancelReason: reason }),
       });
-      await loadBootstrap(token);
-      showToast(`Order marked ${status}`);
+      scheduleBootstrapRefresh(token);
     } catch (err) {
+      scheduleBootstrapRefresh(token);
       showToast(err instanceof Error ? err.message : "Could not update order status");
     }
   };
 
   const handleAlertAction = async (alertId: string, status: "ACKNOWLEDGED" | "RESOLVED") => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            alerts: prev.alerts.map((a) => (a.id === alertId ? { ...a, status } : a)),
+          }
+        : prev
+    );
+    showToast(`Alert ${status.toLowerCase()}`);
     try {
       await apiFetch(`/api/manager/alerts/${alertId}`, {
         method: "PATCH",
         token,
         body: JSON.stringify({ status }),
       });
-      await loadBootstrap(token);
-      showToast(`Alert ${status.toLowerCase()}`);
+      scheduleBootstrapRefresh(token);
     } catch (err) {
+      scheduleBootstrapRefresh(token);
       showToast(err instanceof Error ? err.message : "Could not update alert");
     }
   };
 
   const handleMarkCashPaid = async (sessionId: string) => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            activeSessions: prev.activeSessions.map((sess) =>
+              sess.id === sessionId ? { ...sess, status: "PAID" } : sess
+            ),
+          }
+        : prev
+    );
+    showToast("Cash payment marked received & session settled!");
     try {
       await apiFetch(`/api/manager/sessions/${sessionId}/mark-cash-paid`, {
         method: "POST",
         token,
       });
-      showToast("Cash payment marked received & session settled!");
-      await loadBootstrap(token);
+      scheduleBootstrapRefresh(token);
     } catch (err) {
+      scheduleBootstrapRefresh(token);
       showToast(err instanceof Error ? err.message : "Could not settle cash payment");
     }
   };
 
   const handleResetTable = async (tableId: string) => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            tables: prev.tables.map((t) =>
+              t.id === tableId ? { ...t, status: "FREE", activeSession: null } : t
+            ),
+          }
+        : prev
+    );
+    showToast("Table marked Free for next guests");
     try {
       await apiFetch(`/api/manager/tables/${tableId}/reset`, {
         method: "POST",
         token,
       });
-      showToast("Table marked Free for next guests");
-      await loadBootstrap(token);
+      scheduleBootstrapRefresh(token);
     } catch (err) {
+      scheduleBootstrapRefresh(token);
       showToast(err instanceof Error ? err.message : "Could not reset table");
     }
   };
@@ -744,6 +812,7 @@ export default function ManagerPortalPage() {
     { id: "tables", label: "Tables & QR", icon: QrCode, visible: isOwnerOrManager },
     { id: "gps", label: "GPS Guard", icon: MapPin, visible: isOwnerOrManager },
     { id: "kds_lock", label: "KDS Lock", icon: Lock, visible: isOwnerOrManager },
+    { id: "scratch_cards", label: "Scratch Cards", icon: Ticket, visible: isOwnerOrManager },
     { id: "customers", label: "Customers", icon: Users, visible: canReports },
     { id: "reports", label: "Reports", icon: Receipt, visible: canReports },
   ];
@@ -854,6 +923,10 @@ export default function ManagerPortalPage() {
     customers: {
       title: "Registered Customers & Order History",
       subtitle: "Inspect registered dine-in guests, repeat visits, lifetime spend, and full dish history.",
+    },
+    scratch_cards: {
+      title: "Scratch Cards & Check-In Club",
+      subtitle: "Manage daily check-in goals, prize dishes, VIP bonus cards, and redemptions.",
     },
     reports: {
       title: "Shift Revenue & Export Reports",
@@ -2691,6 +2764,17 @@ export default function ManagerPortalPage() {
                   token={token}
                   restaurant={data.restaurant}
                   onReload={() => loadBootstrap(token)}
+                  mode={colorMode}
+                  theme={theme}
+                />
+              </div>
+            )}
+
+            {tab === "scratch_cards" && isOwnerOrManager && (
+              <div className={`${s.pane} p-5 sm:p-6`}>
+                <ScratchCardsTab
+                  token={token}
+                  menuItems={data.menuItems}
                   mode={colorMode}
                   theme={theme}
                 />

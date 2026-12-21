@@ -34,6 +34,10 @@ model Restaurant {
   gpsRadiusMeters         Int              @default(100)
   cancelWindowSeconds     Int              @default(60)
   cashAlertTimeoutMinutes Int              @default(15)
+  scratchCardEnabled      Boolean          @default(true)
+  scratchRequiredCheckIns Int              @default(6)
+  scratchNextDayOnly      Boolean          @default(true)
+  scratchPrizeItemIdsJson String           @default("[]")
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
   tables                  Table[]
@@ -46,6 +50,8 @@ model Restaurant {
   feedbacks               Feedback[]
   users                   User[]
   activityLogs            ActivityLog[]
+  customerCheckIns        CustomerCheckIn[]
+  customerRewards         CustomerScratchReward[]
 }
 
 model Table {
@@ -281,4 +287,43 @@ model ActivityLog {
   entityId     String     @default("")
   detailsJson  String     @default("{}")
   createdAt    DateTime   @default(now())
+}
+
+model CustomerCheckIn {
+  id                 String     @id @default(cuid())
+  restaurantId       String
+  restaurant         Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  customerKey        String
+  customerName       String     @default("")
+  customerPhone      String     @default("")
+  sessionId          String
+  checkInDate        String
+  consumedByRewardId String?
+  createdAt          DateTime   @default(now())
+
+  @@unique([restaurantId, customerKey, checkInDate])
+  @@index([restaurantId, customerKey])
+}
+
+model CustomerScratchReward {
+  id                String     @id @default(cuid())
+  restaurantId      String
+  restaurant        Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  customerKey       String
+  customerName      String     @default("")
+  customerPhone     String     @default("")
+  wonMenuItemId     String?
+  wonItemName       String     @default("")
+  wonItemPrice      Float      @default(0)
+  wonItemImageUrl   String     @default("")
+  wonItemIsVeg      Boolean    @default(true)
+  status            String     @default("SCRATCHED")
+  unlockedAfterDate String
+  scratchedAt       DateTime   @default(now())
+  redeemedSessionId String?
+  redeemedOrderId   String?
+  redeemedAt        DateTime?
+  createdAt         DateTime   @default(now())
+
+  @@index([restaurantId, customerKey, status])
 }

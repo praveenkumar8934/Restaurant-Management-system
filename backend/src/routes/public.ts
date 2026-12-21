@@ -14,6 +14,12 @@ import { recalculateSessionTotals } from "../services/billing.js";
 import { logActivity } from "../services/audit.js";
 import { checkRestaurantGeofence } from "../services/geo.js";
 import { MEMBER_OFFERS, findOfferByCode } from "../services/offers.js";
+import {
+  getCustomerLoyaltyStatus,
+  normalizeCustomerKey,
+  recordCustomerCheckInIfEligible,
+  scratchCustomerReward,
+} from "../services/loyalty.js";
 import { resolvePublicAppBaseUrl } from "../services/qr.js";
 import {
   dispatchWhatsAppBill,
@@ -209,30 +215,36 @@ router.get("/sessions/:sessionId", publicScanLimiter, async (req, res) => {
   return res.json({ session });
 });
 
-const createOrderSchema = z.object({
-  tableToken: z.string().min(8),
-  idempotencyKey: z.string().min(8).max(128),
-  sessionPin: z.string().optional(),
-  notes: z.string().max(400).optional().default(""),
-  location: z
-    .object({
-      latitude: z.number().min(-90).max(90),
-      longitude: z.number().min(-180).max(180),
-      accuracy: z.number().min(0).max(50000).optional(),
-    })
-    .optional(),
-  items: z
-    .array(
-      z.object({
-        itemId: z.string().min(1),
-        quantity: z.number().int().min(1).max(50),
-        variantId: z.string().optional(),
-        addOnIds: z.array(z.string()).optional().default([]),
-        note: z.string().max(200).optional().default(""),
+const createOrderSchema = z
+  .object({
+    tableToken: z.string().min(8),
+    idempotencyKey: z.string().min(8).max(128),
+    sessionPin: z.string().optional(),
+    notes: z.string().max(400).optional().default(""),
+    rewardId: z.string().min(1).optional(),
+    location: z
+      .object({
+        latitude: z.number().min(-90).max(90),
+        longitude: z.number().min(-180).max(180),
+        accuracy: z.number().min(0).max(50000).optional(),
       })
-    )
-    .min(1),
-});
+      .optional(),
+    items: z
+      .array(
+        z.object({
+          itemId: z.string().min(1),
+          quantity: z.number().int().min(1).max(50),
+          variantId: z.string().optional(),
+          addOnIds: z.array(z.string()).optional().default([]),
+          note: z.string().max(200).optional().default(""),
+        })
+      )
+      .default([]),
+  })
+  .refine((data) => data.items.length > 0 || Boolean(data.rewardId), {
+    message: "Please add at least one menu item or claim an active reward",
+    path: ["items"],
+  });
 
 /**
  * POST /api/public/sessions/:sessionId/orders
@@ -320,10 +332,13 @@ router.post(
 
     // 3. Validate all menu items & availability (edge case: sold out after adding to cart)
     const requestedIds = [...new Set(body.items.map((i) => i.itemId))];
-    const dbItems = await prisma.menuItem.findMany({
-      where: { id: { in: requestedIds }, restaurantId: session.restaurantId },
-      include: { variants: true, addOns: true },
-    });
+    const dbItems =
+      requestedIds.length > 0
+        ? await prisma.menuItem.findMany({
+            where: { id: { in: requestedIds }, restaurantId: session.restaurantId },
+            include: { variants: true, addOns: true },
+          })
+        : [];
     const itemMap = new Map(dbItems.map((i) => [i.id, i]));
 
     const unavailable: Array<{ itemId: string; name: string }> = [];
@@ -342,6 +357,46 @@ router.post(
         error: `Sorry, ${unavailable.map((u) => u.name).join(", ")} just sold out. Please remove or replace before ordering.`,
         unavailableItems: unavailable,
       });
+    }
+
+    // 3b. Validate optional scratch card free reward claim
+    let claimedReward: {
+      id: string;
+      wonMenuItemId: string | null;
+      wonItemName: string;
+      wonItemPrice: number;
+      wonItemIsVeg: boolean;
+    } | null = null;
+
+    if (body.rewardId) {
+      const sessionCustomerKey = normalizeCustomerKey(
+        session.customerPhone || session.customerWhatsapp
+      );
+      if (!sessionCustomerKey) {
+        return res.status(400).json({
+          error: "Please log in with your mobile number to claim your scratch card prize.",
+        });
+      }
+      const reward = await prisma.customerScratchReward.findUnique({
+        where: { id: body.rewardId },
+      });
+      if (
+        !reward ||
+        reward.restaurantId !== session.restaurantId ||
+        reward.customerKey !== sessionCustomerKey
+      ) {
+        return res.status(403).json({ error: "Reward does not belong to this customer." });
+      }
+      if (reward.status !== "SCRATCHED") {
+        return res.status(400).json({ error: "This scratch card prize has already been claimed." });
+      }
+      claimedReward = {
+        id: reward.id,
+        wonMenuItemId: reward.wonMenuItemId,
+        wonItemName: reward.wonItemName,
+        wonItemPrice: reward.wonItemPrice,
+        wonItemIsVeg: reward.wonItemIsVeg,
+      };
     }
 
     // 4. Compute exact server-side pricing
@@ -369,7 +424,7 @@ router.post(
       orderTax += lineTax;
 
       return {
-        itemId: dbItem.id,
+        itemId: dbItem.id as string | null,
         itemNameSnapshot: dbItem.name,
         isVegSnapshot: dbItem.isVeg,
         quantity: reqItem.quantity,
@@ -384,6 +439,21 @@ router.post(
       };
     });
 
+    if (claimedReward) {
+      orderItemsData.push({
+        itemId: claimedReward.wonMenuItemId,
+        itemNameSnapshot: claimedReward.wonItemName || "Scratch Card Surprise Dish",
+        isVegSnapshot: claimedReward.wonItemIsVeg,
+        quantity: 1,
+        unitPriceSnapshot: 0,
+        variantNameSnapshot: "Scratch Card Free Prize",
+        variantPriceSnapshot: 0,
+        addOnsJsonSnapshot: "[]",
+        lineTotal: 0,
+        note: `Free Scratch Card Reward (Menu value Rs.${Math.round(claimedReward.wonItemPrice)})`,
+      });
+    }
+
     orderSubtotal = Math.round((orderSubtotal + Number.EPSILON) * 100) / 100;
     orderTax = Math.round((orderTax + Number.EPSILON) * 100) / 100;
 
@@ -391,29 +461,74 @@ router.post(
       where: { sessionId: session.id },
     });
 
-    const maxItemPrep = Math.max(
-      10,
-      ...body.items.map((reqItem) => itemMap.get(reqItem.itemId)?.prepMinutes || 15)
-    );
-    const batchBuffer = Math.min(8, Math.max(0, body.items.length - 2) * 2);
+    const maxItemPrep =
+      body.items.length > 0
+        ? Math.max(
+            10,
+            ...body.items.map((reqItem) => itemMap.get(reqItem.itemId)?.prepMinutes || 15)
+          )
+        : 15;
+    const batchBuffer = Math.min(8, Math.max(0, orderItemsData.length - 2) * 2);
     const estimatedPrepMinutes = Math.min(90, Math.max(5, maxItemPrep + batchBuffer));
 
-    const createdOrder = await prisma.order.create({
-      data: {
-        restaurantId: session.restaurantId,
-        sessionId: session.id,
-        tableId: session.tableId,
-        roundNumber: previousOrdersCount + 1,
-        idempotencyKey: body.idempotencyKey,
-        status: "RECEIVED",
-        notes: body.notes,
-        subtotal: orderSubtotal,
-        taxAmount: orderTax,
-        estimatedPrepMinutes,
-        items: { create: orderItemsData },
-      },
-      include: { items: true, table: true },
-    });
+    const orderCreateData = {
+      restaurantId: session.restaurantId,
+      sessionId: session.id,
+      tableId: session.tableId,
+      roundNumber: previousOrdersCount + 1,
+      idempotencyKey: body.idempotencyKey,
+      status: "RECEIVED",
+      notes: body.notes,
+      subtotal: orderSubtotal,
+      taxAmount: orderTax,
+      estimatedPrepMinutes,
+      items: { create: orderItemsData },
+    };
+
+    const createdOrder = claimedReward
+      ? await prisma
+          .$transaction(
+            async (tx) => {
+              const redeemed = await tx.customerScratchReward.updateMany({
+                where: { id: claimedReward.id, status: "SCRATCHED" },
+                data: {
+                  status: "REDEEMED",
+                  redeemedSessionId: session.id,
+                  redeemedAt: new Date(),
+                },
+              });
+              if (redeemed.count === 0) {
+                throw new Error("REWARD_ALREADY_REDEEMED");
+              }
+
+              const order = await tx.order.create({
+                data: orderCreateData,
+                include: { items: true, table: true },
+              });
+
+              await tx.customerScratchReward.update({
+                where: { id: claimedReward.id },
+                data: { redeemedOrderId: order.id },
+              });
+
+              return order;
+            },
+            { maxWait: 15000, timeout: 30000 }
+          )
+          .catch((err: unknown) => {
+            if (err instanceof Error && err.message === "REWARD_ALREADY_REDEEMED") {
+              return null;
+            }
+            throw err;
+          })
+      : await prisma.order.create({
+          data: orderCreateData,
+          include: { items: true, table: true },
+        });
+
+    if (!createdOrder) {
+      return res.status(400).json({ error: "This scratch card prize has already been claimed." });
+    }
 
     const updatedTable = await prisma.table.update({
       where: { id: session.tableId },
@@ -428,6 +543,7 @@ router.post(
     }
 
     await recalculateSessionTotals(session.id);
+    const checkInResult = await recordCustomerCheckInIfEligible(session.restaurantId, session.id);
     const fullSession = await getFullSessionPayload(session.id);
 
     emitOrderCreated(session.restaurantId, session.id, createdOrder);
@@ -438,6 +554,8 @@ router.post(
       order: createdOrder,
       session: fullSession,
       deduplicated: false,
+      loyalty: checkInResult.loyalty,
+      newCheckInRecorded: checkInResult.newCheckInRecorded,
     });
   }
 );
@@ -1054,6 +1172,8 @@ router.post(
 
     await recalculateSessionTotals(session.id);
 
+    const checkInResult = await recordCustomerCheckInIfEligible(session.restaurantId, session.id);
+
     if (session.status === "PAID") {
       await dispatchWhatsAppBill(session.id, { forceResend: true }).catch(() => {});
     }
@@ -1061,7 +1181,12 @@ router.post(
     const fullSession = await getFullSessionPayload(session.id);
     emitSessionUpdated(session.restaurantId, session.id, fullSession);
 
-    return res.json({ session: fullSession, offers: MEMBER_OFFERS });
+    return res.json({
+      session: fullSession,
+      offers: MEMBER_OFFERS,
+      loyalty: checkInResult.loyalty,
+      newCheckInRecorded: checkInResult.newCheckInRecorded,
+    });
   }
 );
 
@@ -1184,6 +1309,100 @@ router.post(
     emitSessionUpdated(session.restaurantId, session.id, fullSession);
 
     return res.json({ session: fullSession, dispatch });
+  }
+);
+
+/**
+ * GET /api/public/loyalty/status
+ * Returns customer check-in progress (X / 6) and scratch card reward status.
+ */
+router.get(
+  "/loyalty/status",
+  publicScanLimiter,
+  async (req, res) => {
+    const restaurantSlug = String(req.query.restaurantSlug || req.query.restaurantId || "").trim();
+    const tableToken = String(req.query.tableToken || "").trim();
+    const sessionId = String(req.query.sessionId || "").trim();
+    let phone = String(req.query.phone || "").trim();
+
+    if (!restaurantSlug || !tableToken) {
+      return res.status(400).json({ error: "restaurantSlug and tableToken are required" });
+    }
+
+    const resolved = await resolveTableByToken(restaurantSlug, tableToken);
+    if (!resolved) {
+      return res.status(403).json({ error: "Invalid table token" });
+    }
+
+    if (!phone && sessionId) {
+      const sess = await prisma.tableSession.findUnique({
+        where: { id: sessionId },
+        select: { restaurantId: true, customerPhone: true, customerWhatsapp: true },
+      });
+      if (sess && sess.restaurantId === resolved.restaurant.id) {
+        phone = sess.customerPhone || sess.customerWhatsapp || "";
+      }
+    }
+
+    const loyalty = await getCustomerLoyaltyStatus(resolved.restaurant.id, phone);
+    return res.json({ loyalty });
+  }
+);
+
+/**
+ * POST /api/public/loyalty/scratch
+ * Scratches the unlocked 6-check-in next-day reward card and awards a random free available dish.
+ */
+router.post(
+  "/loyalty/scratch",
+  publicServiceLimiter,
+  async (req, res) => {
+    const schema = z.object({
+      restaurantSlug: z.string().min(1),
+      tableToken: z.string().min(8),
+      sessionId: z.string().optional(),
+      phone: z.string().optional(),
+      customerName: z.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid scratch request" });
+    }
+
+    const resolved = await resolveTableByToken(parsed.data.restaurantSlug, parsed.data.tableToken);
+    if (!resolved) {
+      return res.status(403).json({ error: "Invalid table token" });
+    }
+
+    let rawPhone = parsed.data.phone || "";
+    let customerName = parsed.data.customerName || "";
+
+    if (parsed.data.sessionId) {
+      const sess = await prisma.tableSession.findUnique({
+        where: { id: parsed.data.sessionId },
+        select: {
+          restaurantId: true,
+          customerName: true,
+          customerPhone: true,
+          customerWhatsapp: true,
+        },
+      });
+      if (sess && sess.restaurantId === resolved.restaurant.id) {
+        if (!rawPhone) rawPhone = sess.customerPhone || sess.customerWhatsapp || "";
+        if (!customerName) customerName = sess.customerName || "";
+      }
+    }
+
+    const result = await scratchCustomerReward(resolved.restaurant.id, rawPhone, customerName);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error, code: result.code });
+    }
+
+    return res.json({
+      reward: result.reward,
+      alreadyScratched: result.alreadyScratched,
+      loyalty: result.loyalty,
+    });
   }
 );
 
