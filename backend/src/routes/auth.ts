@@ -43,14 +43,14 @@ router.post("/login", authLoginLimiter, validateBody(loginSchema), async (req, r
     assignedArea: user.assignedArea,
   });
 
-  await logActivity({
+  void logActivity({
     restaurantId: user.restaurantId,
     userId: user.id,
     userName: user.name,
     action: "STAFF_LOGIN",
     entityType: "User",
     entityId: user.id,
-  });
+  }).catch(() => {});
 
   return res.json({
     token,

@@ -56,6 +56,19 @@ export function getAllowedCorsOrigins(): string[] {
   return [...normalized];
 }
 
+const VERCEL_PREVIEW_ORIGIN_RE =
+  /^https:\/\/(?:smart-dining-qr|frontend)-[a-z0-9-]+-praveenkumar8934s-projects\.vercel\.app$/i;
+const LOCAL_DEV_ORIGIN_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
+
+export function isOriginAllowed(origin: string | undefined): boolean {
+  if (!origin) return true; // non-browser clients (curl, server-to-server, mobile apps)
+  const clean = cleanEnvValue(origin);
+  if (getAllowedCorsOrigins().includes(clean)) return true;
+  if (VERCEL_PREVIEW_ORIGIN_RE.test(clean)) return true;
+  if (!isProd && LOCAL_DEV_ORIGIN_RE.test(clean)) return true;
+  return false;
+}
+
 const DEV_SECRETS = new Set([
   "naveen-restaurant-dev-jwt-secret",
   "naveen-restaurant-dev-jwt-secret-change-in-prod",

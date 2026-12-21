@@ -3,7 +3,7 @@ import express from "express";
 import "express-async-errors";
 import cors from "cors";
 import helmet from "helmet";
-import { config, getAllowedCorsOrigins } from "./config.js";
+import { config, isOriginAllowed } from "./config.js";
 import { prisma } from "./db.js";
 import { globalApiLimiter } from "./middleware/rateLimit.js";
 import authRoutes from "./routes/auth.js";
@@ -24,11 +24,14 @@ export function createApp() {
 
   app.use("/api", globalApiLimiter);
 
-  const allowedOrigins = getAllowedCorsOrigins();
-
   app.use(
     cors({
-      origin: allowedOrigins,
+      origin: (origin, callback) => {
+        if (isOriginAllowed(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error("CORS origin not allowed"));
+      },
       credentials: true,
     })
   );

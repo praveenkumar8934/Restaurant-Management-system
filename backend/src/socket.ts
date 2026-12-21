@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { Server as HttpServer } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
 import jwt from "jsonwebtoken";
-import { config, getAllowedCorsOrigins } from "./config.js";
+import { config, isOriginAllowed } from "./config.js";
 import { prisma } from "./db.js";
 import { verifyKdsUnlockToken } from "./services/kdsLock.js";
 
@@ -17,7 +17,12 @@ function timingSafeEquals(a: string, b: string): boolean {
 export function initSocket(httpServer: HttpServer): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
     cors: {
-      origin: getAllowedCorsOrigins(),
+      origin: (origin, callback) => {
+        if (isOriginAllowed(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error("CORS origin not allowed"));
+      },
       credentials: true,
     },
     transports: ["websocket", "polling"],
