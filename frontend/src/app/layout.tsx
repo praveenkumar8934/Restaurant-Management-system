@@ -5,7 +5,7 @@ const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ||
   (process.env.VERCEL_PROJECT_PRODUCTION_URL
     ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-    : "https://frontend-bay-seven-56.vercel.app");
+    : "https://smart-dining-qr.vercel.app");
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),

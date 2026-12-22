@@ -43,6 +43,7 @@ export const publicPaymentLimiter = rateLimit({
 export const authLoginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 30,
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many login attempts. Please try again later." },

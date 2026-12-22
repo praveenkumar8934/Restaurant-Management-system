@@ -272,16 +272,22 @@ function ManagerLoginInner() {
         JSON.stringify({ mode, restaurantName: restaurantName.trim() || undefined })
       );
       const client = createAuthClient(googleAuthUrl);
-      const res = await client.signIn.social({
-        provider: "google",
-        callbackURL: `${window.location.origin}/manager/login?googleCallback=1`,
+      const callbackURL = `${window.location.origin}/manager/login?googleCallback=1`;
+      const res = await client.signIn.social({ provider: "google", callbackURL }).catch(async () => {
+        await new Promise((r) => setTimeout(r, 900));
+        return client.signIn.social({ provider: "google", callbackURL });
       });
       if (res.error) {
         setError(res.error.message || "Could not start Google sign-in");
         setLoading(false);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not launch Google sign-in");
+      const msg = err instanceof Error ? err.message : "";
+      setError(
+        msg.toLowerCase().includes("failed to fetch")
+          ? "Could not reach Neon Google Auth service. Check your internet/VPN/ad-blocker or retry in a few seconds."
+          : msg || "Could not launch Google sign-in"
+      );
       setLoading(false);
     }
   };
